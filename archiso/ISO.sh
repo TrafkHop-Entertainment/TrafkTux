@@ -81,6 +81,73 @@ die() { echo "FEHLER: $*" >&2; exit 1; }
 
 PROFILE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+#############################################################################
+# Schritte waehlen
+#############################################################################
+# 1 = Hyprland-Plugins   2 = Lokales AUR-Repo   3 = Optional-Repo
+# 4+5 = ISO bauen (Wegwerf-Kopie + mkarchiso). Die beiden gehoeren zusammen:
+# die Wegwerf-Kopie aus 4/5 existiert nur waehrend des Laufs und wird in 5/5
+# gebraucht. Wer 4 oder 5 waehlt, bekommt immer beide.
+ALL_STEPS="1 2 3 4 5"
+STEPS=""
+
+usage() {
+    cat <<'USAGE'
+Aufruf: ./ISO.sh [--steps LISTE | --all]
+
+  --steps 1,3     nur die genannten Schritte (Komma oder Leerzeichen)
+  --all           alle Schritte, ohne Rueckfrage
+  -h, --help      diese Hilfe
+
+Schritte:
+  1   Hyprland-Plugins (hyprpm)
+  2   Lokales AUR-Repo
+  3   Optional-Repo (Pamac-Metapakete)
+  4+5 ISO bauen (gehoeren zusammen)
+
+Ohne Option wird nachgefragt. Beispiele: --steps 3  |  --steps 1,2  |  --steps 3,5
+USAGE
+}
+
+while (($#)); do
+    case "$1" in
+        --steps)   [[ -n "${2:-}" ]] || die "--steps braucht eine Liste, z.B. --steps 1,3"; STEPS="$2"; shift 2 ;;
+        --steps=*) STEPS="${1#--steps=}"; shift ;;
+        --all)     STEPS="${ALL_STEPS}"; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *)         die "Unbekannte Option: $1 (siehe --help)" ;;
+    esac
+done
+
+normalize_steps() {
+    local raw="${1//,/ }" s out=""
+    [[ -n "${raw// /}" ]] || raw="${ALL_STEPS}"
+    [[ "${raw,,}" =~ ^[[:space:]]*(alle|all)[[:space:]]*$ ]] && raw="${ALL_STEPS}"
+    for s in ${raw}; do
+        [[ "${s}" =~ ^[1-5]$ ]] || die "Ungueltiger Schritt: '${s}' (erlaubt: 1 bis 5)"
+        [[ " ${out} " == *" ${s} "* ]] || out+=" ${s}"
+    done
+    if [[ " ${out} " == *" 4 "* || " ${out} " == *" 5 "* ]]; then
+        [[ " ${out} " == *" 4 "* ]] || out+=" 4"
+        [[ " ${out} " == *" 5 "* ]] || out+=" 5"
+    fi
+    echo "${out# }"
+}
+
+if [[ -z "${STEPS}" ]]; then
+    echo "==> Welche Schritte sollen laufen?"
+    echo "      1   = Hyprland-Plugins (hyprpm)"
+    echo "      2   = Lokales AUR-Repo"
+    echo "      3   = Optional-Repo (Pamac-Metapakete)"
+    echo "      4+5 = ISO bauen (gehoeren zusammen)"
+    read -rp "    Auswahl, z.B. '3' oder '1 2' oder '3 5' [Enter = alle]: " steps_answer
+    STEPS="${steps_answer}"
+fi
+STEPS="$(normalize_steps "${STEPS}")"
+step_on() { [[ " ${STEPS} " == *" $1 "* ]]; }
+echo "==> Ausgewaehlte Schritte: ${STEPS}"
+echo ""
+
 # sudo-Ticket gleich zu Beginn holen und waehrend des GESAMTEN Laufs alle
 # 60s im Hintergrund auffrischen. Ohne das kann sudo nach den vielen
 # Minuten AUR-/Optional-Builds beim finalen "sudo mkarchiso" (Schritt 5)
@@ -99,11 +166,15 @@ REUSE_EXISTING_AUR_PKGS="0"
 CLEAN_AUR_REPO_AFTER_BUILD="0"
 
 echo ""
-read -rp "==> Vorhandene, bereits gebaute AUR-Pakete (Schritt 2/5) UND bereits gebaute Hyprland-Plugins (Schritt 1/5) wiederverwenden statt neu zu bauen? [j/N] " reuse_answer
-[[ "${reuse_answer,,}" =~ ^j(a)?$ ]] && REUSE_EXISTING_AUR_PKGS="1"
+if step_on 1 || step_on 2; then
+    read -rp "==> Vorhandene, bereits gebaute AUR-Pakete (Schritt 2/5) UND bereits gebaute Hyprland-Plugins (Schritt 1/5) wiederverwenden statt neu zu bauen? [j/N] " reuse_answer
+    [[ "${reuse_answer,,}" =~ ^j(a)?$ ]] && REUSE_EXISTING_AUR_PKGS="1"
+fi
 
-read -rp "==> Lokale AUR-Paketdateien UND den gebauten Hyprland-Plugin-Cache (Schritt 1/5 + 2/5) nach dem ISO-Build wieder loeschen (z.B. weil einzelne Pakete zu gross fuers Git-Repo sind)? [j/N] " clean_answer
-[[ "${clean_answer,,}" =~ ^j(a)?$ ]] && CLEAN_AUR_REPO_AFTER_BUILD="1"
+if step_on 5 && { step_on 1 || step_on 2; }; then
+    read -rp "==> Lokale AUR-Paketdateien UND den gebauten Hyprland-Plugin-Cache (Schritt 1/5 + 2/5) nach dem ISO-Build wieder loeschen (z.B. weil einzelne Pakete zu gross fuers Git-Repo sind)? [j/N] " clean_answer
+    [[ "${clean_answer,,}" =~ ^j(a)?$ ]] && CLEAN_AUR_REPO_AFTER_BUILD="1"
+fi
 echo ""
 
 declare -a CLEANUP_PATHS=()
@@ -152,8 +223,18 @@ cleanup() {
 trap cleanup EXIT
 
 #############################################################################
+# Gemeinsame Pfade (auch gebraucht, wenn ein Schritt uebersprungen wird)
+#############################################################################
+HYPRPM_STATE_STAGE="${PROFILE_DIR}/airootfs/opt/trafktux-hyprpm-cache"
+REPO_NAME="trafktux"
+REPO_DIR="${PROFILE_DIR}/airootfs/opt/${REPO_NAME}-repo"
+OPTIONAL_REPO_NAME="TrafkTuxOptional"
+OPTIONAL_REPO_DIR="${PROFILE_DIR}/airootfs/opt/${OPTIONAL_REPO_NAME}"
+
+#############################################################################
 # 1/5: Hyprland-Plugins (hyprpm)
 #############################################################################
+if step_on 1; then
 echo "############################################################"
 echo "# 1/5: Hyprland-Plugins (hyprpm)"
 echo "############################################################"
@@ -191,9 +272,9 @@ echo "packages.x86_64 fuer die ISO installiert. Enter zum Fortfahren, Strg+C zum
 read -r
 
 # Repo -> Plugin-Name(n), die aktiviert werden sollen.
-# Einzige Quelle ist airootfs/usr/share/TrafkTux/HyprpmPlugins.conf (die nutzt
+# Einzige Quelle ist airootfs/usr/share/trafktux/HyprpmPlugins.conf (die nutzt
 # auf dem installierten System auch HyprpmSync.sh).
-HYPRPM_PLUGIN_CONF="${PROFILE_DIR}/airootfs/usr/share/TrafkTux/HyprpmPlugins.conf"
+HYPRPM_PLUGIN_CONF="${PROFILE_DIR}/airootfs/usr/share/trafktux/HyprpmPlugins.conf"
 [[ -f "${HYPRPM_PLUGIN_CONF}" ]] || die "Plugin-Liste fehlt: ${HYPRPM_PLUGIN_CONF}"
 declare -A REPO_PLUGINS=()
 while read -r _repo _plugins; do
@@ -202,6 +283,22 @@ while read -r _repo _plugins; do
     REPO_PLUGINS["${_repo}"]="${_plugins}"
 done < "${HYPRPM_PLUGIN_CONF}"
 ((${#REPO_PLUGINS[@]})) || die "HyprpmPlugins.conf ist leer."
+
+# hyprpm fragt bei jedem Befehl nach sudo und verwirft das Ticket danach per
+# "sudo -k". Fuer die Dauer dieses Schritts liegt darum ein sudo-Stellvertreter
+# vorn im PATH, der NUR das nackte "sudo -k" ignoriert (alles andere geht ans echte
+# sudo). Das warmgehaltene Ticket von oben bleibt so gueltig.
+HYPRPM_REAL_SUDO="$(command -v sudo)"
+HYPRPM_SUDO_SHIM_DIR="$(mktemp -d)"
+CLEANUP_PATHS+=("${HYPRPM_SUDO_SHIM_DIR}")
+{
+    echo '#!/bin/sh'
+    echo 'if [ "$#" -eq 1 ] && [ "$1" = "-k" ]; then exit 0; fi'
+    printf 'exec "%s" "$@"\n' "${HYPRPM_REAL_SUDO}"
+} > "${HYPRPM_SUDO_SHIM_DIR}/sudo"
+chmod 755 "${HYPRPM_SUDO_SHIM_DIR}/sudo"
+PATH_BEFORE_SUDO_SHIM="${PATH}"
+export PATH="${HYPRPM_SUDO_SHIM_DIR}:${PATH}"
 
 # Der Wrapper /usr/local/bin/hyprpm (leitet "hyprpm update" auf HyprpmSync.sh um)
 # darf beim ISO-Build nicht greifen: hier brauchen wir das echte hyprpm.
@@ -215,83 +312,144 @@ for repo in "${!REPO_PLUGINS[@]}"; do
     yes | hyprpm add "${repo}" || true
 done
 
-echo "==> hyprpm update (zieht + baut alle registrierten Plugins auf den aktuellen Stand)"
-HYPRPM_UPDATE_LOG="$(mktemp)"
-CLEANUP_PATHS+=("${HYPRPM_UPDATE_LOG}")
+# Scheitert ein Repo beim Update (baut auf dieser Hyprland-Version nicht), gibt es
+# NIE einen Abbruch. Hyprland laedt nach einer ABI-Aenderung ausserdem KEINE
+# Plugins, solange nicht JEDES registrierte Repo erfolgreich aktualisiert wurde
+# ("no plugins will be loaded until every repository updates successfully").
+# Darum werden gescheiterte Repos auf diesem Rechner entfernt und das Update
+# wiederholt; danach wird der vorhandene System-Stand in die ISO kopiert.
+# (Beim naechsten ISO.sh-Lauf werden alle Repos wieder per "hyprpm add"
+# versucht, ein Plugin kommt also automatisch zurueck, sobald es baut.)
+FAILED_REPOS=()
 
-set +e
-hyprpm update 2>&1 | tee "${HYPRPM_UPDATE_LOG}"
-update_rc=${PIPESTATUS[0]}
-set -e
+repo_failed() {
+    local url="$1" base="${1##*/}" n p
+    base="${base%.git}"
+    for n in "${FAILED_REPOS[@]+"${FAILED_REPOS[@]}"}"; do
+        [[ "${n,,}" == "${base,,}" ]] && return 0
+        for p in ${REPO_PLUGINS[${url}]}; do
+            [[ "${n,,}" == "${p,,}" ]] && return 0
+        done
+    done
+    return 1
+}
 
-if [[ ${update_rc} -ne 0 ]]; then
-    # Nur "failed to update the following repositories: hyprgrass" wird
-    # toleriert (z.B. weil die Zusatz-Plugins hyprgrass-backlight/-pulse
-    # auf dieser Hyprland-Version nicht bauen). Alles andere ist ein
-    # echter Abbruchgrund.
-    fail_line="$(grep -E 'failed to update the following repositories:' "${HYPRPM_UPDATE_LOG}" || true)"
-    failed_repos="${fail_line#*: }"
-    failed_repos="$(echo "${failed_repos}" | xargs || true)"
+# Hat hyprpm fuer dieses Repo wirklich einen BAUFEHLER gemeldet? Nur dann wird es
+# entfernt. Scheitert das Update aus anderem Grund (sudo, Netz, Header), wird
+# nichts entfernt. $1 = Repo-Name laut hyprpm, $2 = Log-Text
+build_evidence() {
+    local name="$1" log_text="$2" url base p match
+    grep -qiF "updated ${name}, but some plugins failed to build" <<<"${log_text}" && return 0
+    for url in "${!REPO_PLUGINS[@]}"; do
+        base="${url##*/}"; base="${base%.git}"
+        match=0
+        [[ "${base,,}" == "${name,,}" ]] && match=1
+        for p in ${REPO_PLUGINS[${url}]}; do
+            [[ "${p,,}" == "${name,,}" ]] && match=1
+        done
+        ((match)) || continue
+        for p in ${REPO_PLUGINS[${url}]}; do
+            grep -qiF "Plugin ${p} failed to build" <<<"${log_text}" && return 0
+        done
+    done
+    return 1
+}
 
-    if [[ -n "${failed_repos}" && "${failed_repos}" == "hyprgrass" ]]; then
-        echo "WARNUNG: hyprgrass (bzw. dessen Zusatz-Plugins) konnte(n) nicht gebaut werden." >&2
-        echo "Es wird weiter unten versucht, auf eine evtl. bereits vorhandene Version" >&2
-        echo "aus dem hyprpm-Cache zurueckzufallen, statt abzubrechen." >&2
-    else
-        die "hyprpm update ist fehlgeschlagen (Exit ${update_rc}), und zwar nicht nur wegen hyprgrass (betroffen: '${failed_repos:-unbekannt}'). Siehe Log oben."
+for attempt in 1 2 3 4; do
+    echo "==> hyprpm update (Versuch ${attempt}: zieht + baut alle registrierten Plugins)"
+    HYPRPM_UPDATE_LOG="$(mktemp)"
+    CLEANUP_PATHS+=("${HYPRPM_UPDATE_LOG}")
+
+    set +e
+    hyprpm update 2>&1 | tee "${HYPRPM_UPDATE_LOG}"
+    update_rc=${PIPESTATUS[0]}
+    set -e
+
+    [[ ${update_rc} -eq 0 ]] && break
+
+    fail_line="$(sed -e 's/\x1b\[[0-9;?]*[a-zA-Z]//g' -e 's/\r/\n/g' "${HYPRPM_UPDATE_LOG}" \
+        | grep -E 'failed to update the following repositories:' | tail -n1 || true)"
+
+    if [[ -z "${fail_line}" ]]; then
+        echo "WARNUNG: hyprpm update fehlgeschlagen (Exit ${update_rc}), Grund unklar." >&2
+        echo "         Es wird NICHT abgebrochen, der vorhandene System-Stand wird kopiert." >&2
+        break
     fi
-fi
+
+    failed_repos="${fail_line#*: }"
+    failed_repos="${failed_repos//,/ }"
+
+    clean_log="$(sed -e 's/\x1b\[[0-9;?]*[a-zA-Z]//g' -e 's/\r/\n/g' "${HYPRPM_UPDATE_LOG}")"
+    unclear_repos=()
+    for name in ${failed_repos}; do
+        build_evidence "${name}" "${clean_log}" || unclear_repos+=("${name}")
+    done
+    if ((${#unclear_repos[@]})); then
+        echo "WARNUNG: Update scheitert ohne gemeldeten Baufehler bei: ${unclear_repos[*]}" >&2
+        echo "         Sieht nach sudo/Netz/Header aus, nicht nach kaputten Plugins. Es wird NICHTS entfernt" >&2
+        echo "         und NICHT abgebrochen, der vorhandene System-Stand wird kopiert." >&2
+        break
+    fi
+
+    for name in ${failed_repos}; do
+        echo "WARNUNG: ${name} baut auf dieser Hyprland-Version nicht, wird entfernt." >&2
+        yes | hyprpm remove "${name}" || true
+        FAILED_REPOS+=("${name}")
+    done
+    ((attempt == 4)) && echo "WARNUNG: hyprpm update wird auch nach 3 Entfernungen nicht sauber, es wird trotzdem weitergemacht." >&2
+done
 
 for repo in "${!REPO_PLUGINS[@]}"; do
+    if repo_failed "${repo}"; then
+        echo "==> ${repo##*/} uebersprungen (Build fehlgeschlagen)"
+        continue
+    fi
     for name in ${REPO_PLUGINS[$repo]}; do
         echo "==> aktiviere ${name}"
-        if [[ "${name}" == "hyprgrass" ]]; then
-            if ! hyprpm enable "${name}"; then
-                echo "WARNUNG: 'hyprpm enable hyprgrass' fehlgeschlagen - wird unten ueber den Cache abgefangen, kein Abbruch." >&2
-            fi
-        else
-            hyprpm enable "${name}"
+        if ! hyprpm enable "${name}"; then
+            echo "WARNUNG: 'hyprpm enable ${name}' fehlgeschlagen, uebersprungen." >&2
         fi
     done
 done
 
 # Aktuelle hyprpm-Versionen legen ihren State systemweit unter
 # /var/cache/hyprpm/<username>/ ab (root-verwaltet, daher sudo hier).
+# Was auf dem System liegt, wird kopiert - auch wenn oben etwas schiefging.
 HYPRPM_CACHE_DIR="/var/cache/hyprpm/$(id -un)"
 
 if [[ ! -d "${HYPRPM_CACHE_DIR}" ]]; then
-    echo "Inhalt von /var/cache/hyprpm zur Fehlersuche:" >&2
-    sudo find /var/cache/hyprpm -maxdepth 2 2>&1 >&2 || true
-    die "${HYPRPM_CACHE_DIR} existiert nicht. Falls hyprpm bei dir einen anderen Pfad verwendet, HYPRPM_CACHE_DIR im Skript anpassen."
+    echo "WARNUNG: ${HYPRPM_CACHE_DIR} existiert nicht, es gibt nichts zu kopieren." >&2
+    echo "         ${HYPRPM_STATE_STAGE} bleibt unveraendert." >&2
+else
+    if [[ -z "$(sudo find "${HYPRPM_CACHE_DIR}" -mindepth 2 -maxdepth 2 -name "*.so" -not -path "*/headersRoot/*" -print -quit)" ]]; then
+        echo "WARNUNG: Keine .so-Dateien unter ${HYPRPM_CACHE_DIR}, die ISO bekommt keine funktionierenden Plugins." >&2
+    fi
+    if ((${#FAILED_REPOS[@]})); then
+        echo "WARNUNG: Nicht enthalten (bauen nicht auf dieser Hyprland-Version): ${FAILED_REPOS[*]}" >&2
+    fi
+    echo ""
+    echo "==> Kopiere kompletten hyprpm-State (Header + state.toml + .so) nach ${HYPRPM_STATE_STAGE}"
+    rm -rf "${HYPRPM_STATE_STAGE}"
+    mkdir -p "${HYPRPM_STATE_STAGE}"
+    sudo cp -a "${HYPRPM_CACHE_DIR}/." "${HYPRPM_STATE_STAGE}/"
+    sudo chown -R "$(id -u):$(id -g)" "${HYPRPM_STATE_STAGE}"
 fi
+export PATH="${PATH_BEFORE_SUDO_SHIM}"
 
-if [[ -z "$(sudo find "${HYPRPM_CACHE_DIR}" -mindepth 2 -maxdepth 2 -name "*.so" -not -path "*/headersRoot/*" -print -quit)" ]]; then
-    echo "Tatsaechlicher Inhalt zur Fehlersuche:" >&2
-    sudo find "${HYPRPM_CACHE_DIR}" -maxdepth 2 2>&1 >&2 || true
-    die "Keine .so-Dateien unter ${HYPRPM_CACHE_DIR} gefunden (Build fehlgeschlagen? falscher Name bei hyprpm enable?)."
-fi
-
-# Extra-Pruefung NUR fuer hyprgrass: wenn Build/Enable oben fehlgeschlagen
-# ist, MUSS trotzdem wenigstens irgendeine hyprgrass-.so (auch eine aeltere,
-# vom letzten erfolgreichen Lauf) im Cache liegen - sonst doch Abbruch.
-if [[ -z "$(sudo find "${HYPRPM_CACHE_DIR}" -iname "*hyprgrass*.so" -print -quit)" ]]; then
-    die "Weder ein frischer noch ein alter Build von hyprgrass im hyprpm-Cache (${HYPRPM_CACHE_DIR}) gefunden - Abbruch."
-fi
-
-echo ""
-echo "==> Kopiere kompletten hyprpm-State (Header + state.toml + .so) nach ${HYPRPM_STATE_STAGE}"
-rm -rf "${HYPRPM_STATE_STAGE}"
-mkdir -p "${HYPRPM_STATE_STAGE}"
-sudo cp -a "${HYPRPM_CACHE_DIR}/." "${HYPRPM_STATE_STAGE}/"
-sudo chown -R "$(id -u):$(id -g)" "${HYPRPM_STATE_STAGE}"
 echo "Hyprland-Plugins fertig."
 echo ""
 
 fi
 
+else
+    echo "==> Schritt 1/5 (Hyprland-Plugins) uebersprungen (nicht ausgewaehlt)."
+    echo ""
+fi
+
 #############################################################################
 # 2/5: Lokales AUR-Repo (trafktux-repo)
 #############################################################################
+if step_on 2; then
 echo "############################################################"
 echo "# 2/5: Lokales AUR-Repo (trafktux-repo)"
 echo "############################################################"
@@ -492,9 +650,15 @@ rm -rf "${AUR_BUILD_DIR}"
 echo "AUR-Repo fertig: ${REPO_DIR}"
 echo ""
 
+else
+    echo "==> Schritt 2/5 (AUR-Repo) uebersprungen (nicht ausgewaehlt)."
+    echo ""
+fi
+
 #############################################################################
 # 3/5: Optional-Repo (TrafkTuxOptional Metapakete)
 #############################################################################
+if step_on 3; then
 echo "############################################################"
 echo "# 3/5: Optional-Repo (TrafkTuxOptional)"
 echo "############################################################"
@@ -729,9 +893,15 @@ printf '  %s\n' "${OPT_SUMMARY[@]}"
 echo "Optional-Repo fertig: ${OPTIONAL_REPO_DIR}"
 echo ""
 
+else
+    echo "==> Schritt 3/5 (Optional-Repo) uebersprungen (nicht ausgewaehlt)."
+    echo ""
+fi
+
 #############################################################################
 # 4/5: Wegwerf-Kopie bauen + Late-Overlay darauf vorbereiten
 #############################################################################
+if step_on 5; then
 echo "############################################################"
 echo "# 4/5: Wegwerf-Kopie + Late-Overlay vorbereiten"
 echo "############################################################"
@@ -1030,3 +1200,10 @@ echo ""
 echo "############################################################"
 echo "Alles fertig! ISO liegt in: ${OUT_DIR}"
 echo "############################################################"
+else
+    echo "==> Schritt 4/5 + 5/5 (ISO bauen) uebersprungen (nicht ausgewaehlt)."
+    echo ""
+    echo "############################################################"
+    echo "Fertig. Gelaufene Schritte: ${STEPS}"
+    echo "############################################################"
+fi

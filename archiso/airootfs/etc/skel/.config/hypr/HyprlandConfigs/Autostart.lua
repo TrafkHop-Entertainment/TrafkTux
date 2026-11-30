@@ -8,9 +8,23 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("bash -c 'hyprctl setcursor TrafkTuxCursor 35' &")
     hl.exec_cmd("gsettings set org.gnome.desktop.interface cursor-theme 'TrafkTuxCursorLegacy'")
     hl.exec_cmd("gsettings set org.gnome.desktop.interface cursor-size 35")
-    hl.exec_cmd("bash -c 'hyprctl plugin list | grep -q hyprbars || (hyprpm reload -n && sleep 1 && hyprctl reload)'")
+    -- Plugins laden und die Config danach EINMAL neu einlesen (die Plugin-Optionen
+    -- und hl.plugin.*-Funktionen existieren erst, wenn die Plugins geladen sind).
+    --
+    -- Vorher stand hier pro Plugin eine Zeile "plugin list | grep -q X || (hyprpm
+    -- reload && hyprctl reload)". Fehlt X dauerhaft (z.B. weil HyprpmSync.sh es
+    -- entfernt hat, weil es auf der Hyprland-Version nicht baut), ist die Bedingung
+    -- NIE erfuellt: hyprctl reload feuert diesen Hook erneut, der Test schlaegt
+    -- wieder fehl, und das Ganze lief in einer Endlosschleife (Reload ->
+    -- Plugins weg -> Config ohne Plugin -> Meldung -> Reload ...). Das war die
+    -- Benachrichtigungsflut beim Start.
+    --
+    -- Jetzt: eine Flag-Datei pro Hyprland-Sitzung (HYPRLAND_INSTANCE_SIGNATURE ist
+    -- je Sitzung eindeutig). Egal wie oft der Hook feuert, es wird nur einmal
+    -- geladen und neu eingelesen. Danach prueft HyprpmCheck.sh, ob alle in hyprpm
+    -- AKTIVIERTEN Plugins wirklich laufen, und meldet sich hoechstens einmal.
     hl.exec_cmd(
-        "bash -c 'hyprctl plugin list | grep -q kinetic-scroll || (hyprpm reload -n && sleep 1 && hyprctl reload)'"
+        [=[bash -c 'f="${XDG_RUNTIME_DIR:-/tmp}/trafktux-hyprpm-load.${HYPRLAND_INSTANCE_SIGNATURE}"; [ -e "$f" ] && exit 0; : >"$f"; hyprpm reload -n && sleep 1 && hyprctl reload; bash /usr/local/lib/trafktux/HyprpmCheck.sh']=]
     )
     hl.exec_cmd("xfdesktop")
     hl.exec_cmd("bash /usr/local/lib/trafktux/OptionalSync.sh --watch")

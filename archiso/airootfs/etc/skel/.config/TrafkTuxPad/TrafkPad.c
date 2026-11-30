@@ -95,7 +95,8 @@ typedef struct {
     int stick_base, stick_home;               /* Maus-Stick: 0 aus, 1 Maus, 2 Scrollen (ohne / mit Home) */
     float wii_edge;                                             /* Randbereich der Kamera (Anteil), der als Bildschirmrand gilt */
     int shift_in;                                               /* Shift-Taste der Home-Ebene: I_R3 (Standard) oder I_L3 */
-    bool wii_rumble;                                            /* Rumble auch an der Wiimote (Standard AUS: danach reagierte sie nicht mehr) */
+    bool gp_dpad_stick;                                         /* Gamepad-Modus, Wiimote seitlich: Kreuz = linker Stick statt Kreuz */
+    bool wii_rumble;                                            /* Rumble auch an der Wiimote (in einem Kindprozess, siehe rumble_async) */
     bool wii_roll;                                              /* Drehung der Wiimote (Rollwinkel aus den zwei IR-Punkten) ausgleichen */
     bool wii_pointer, wii_flip_x, wii_flip_y, wii_nun_flip_y;   /* Wiimote: IR-Zeiger, Achsen-Spiegelung */
     float wii_tau;                            /* Glaettung 1..4 -> Zeitkonstante in s (gross = traege) */
@@ -126,6 +127,7 @@ typedef struct Pad {
     bool combo_armed, combo_latch, mcombo_armed, mcombo_latch;
     int64_t combo_since, mcombo_since;
     int ff_id;
+    int64_t rumble_off_at;         /* wann das Rumble sicher beendet werden muss (0 = keins laeuft) */
     bool ff_ok, grabbed;
     bool home_rel_pending; int64_t home_rel_at;   /* Home-Impulse zusammenfassen (Entprellen) */
     bool home_armed, home_used;     /* Tipp auf Home = naechste Taste kommt aus der Home-Ebene */
@@ -147,6 +149,19 @@ static Cfg cfg;
 static Action map_base[I_COUNT], map_home[I_COUNT];
 static Action wmap_base[I_COUNT], wmap_home[I_COUNT];   /* Wiimote hat eigene Belegung (Layout-Schluessel wbase./whome.) */
 static Pad *pads[MAX_PADS];
+
+/* Gamepad-Modus: Ausgaben des virtuellen Gamepads und die Belegung der Wiimote darauf.
+ * gmap[mit Nunchuk][Home-Ebene][Eingang] (Layout-Schluessel gside.base./gside.home. = Wiimote seitlich ohne Nunchuk,
+ * gnun.base./gnun.home. = mit Nunchuk). */
+enum { GO_NONE = 0, GO_A, GO_B, GO_X, GO_Y, GO_LB, GO_RB, GO_LT, GO_RT, GO_BACK, GO_START, GO_GUIDE, GO_L3, GO_R3,
+       GO_DU, GO_DD, GO_DL, GO_DR, GO_LSU, GO_LSD, GO_LSL, GO_LSR, GO_RSU, GO_RSD, GO_RSL, GO_RSR, GO_COUNT };
+static const char *GO_NAMES[GO_COUNT] = { "none", "a", "b", "x", "y", "lb", "rb", "lt", "rt", "back", "start", "guide", "l3", "r3",
+    "up", "down", "left", "right", "ls_up", "ls_down", "ls_left", "ls_right", "rs_up", "rs_down", "rs_left", "rs_right" };
+static unsigned char gmap[2][2][I_COUNT];
+static int go_by_name(const char *v) {
+    for (int i = 0; i < GO_COUNT; i++) if (!strcasecmp(v, GO_NAMES[i])) return i;
+    return -1;
+}
 static struct { bool active, gpad; } g;     /* active = Tastatur/Maus-Modus, gpad = Gamepad-Modus (beides aus = AUS) */
 
 static int64_t (*clock_ms)(void);
@@ -307,6 +322,24 @@ static void build_maps(void) {
     wmap_home[I_DL] = KM(KEY_LEFTSHIFT, KEY_F13);  wmap_home[I_DR] = K(KEY_F16);
     wmap_home[I_START] = K(KEY_F13); wmap_home[I_SELECT] = K(KEY_F14);
     wmap_home[I_A] = K(KEY_F17);   wmap_home[I_B] = KM(KEY_LEFTSHIFT, KEY_F18);
+    /* Gamepad-Modus (Wiimote -> virtuelles Gamepad). Logische Namen: A = Wiimote-1, B = Wiimote-2, L2 = A-Knopf, R2 = B-Knopf,
+     * L1 = Z, R1 = C, START = +, SELECT = -.
+     * Seitlich ohne Nunchuk (nach links gedreht, 1/2 rechts): Wiimote-Kreuz oben/unten/links/rechts = Pad links/rechts/unten/oben. */
+    memset(gmap, 0, sizeof gmap);
+    {
+        unsigned char *b = gmap[0][0], *h = gmap[0][1];
+        b[I_A] = GO_A; b[I_B] = GO_B; b[I_START] = GO_START; b[I_SELECT] = GO_BACK; b[I_L2] = GO_LB; b[I_R2] = GO_RB;
+        if (cfg.gp_dpad_stick) { b[I_DU] = GO_LSL; b[I_DD] = GO_LSR; b[I_DL] = GO_LSD; b[I_DR] = GO_LSU; }
+        else                   { b[I_DU] = GO_DL;  b[I_DD] = GO_DR;  b[I_DL] = GO_DD;  b[I_DR] = GO_DU; }
+        h[I_A] = GO_Y; h[I_B] = GO_X; h[I_L2] = GO_LT; h[I_R2] = GO_RT; h[I_START] = GO_START; h[I_SELECT] = GO_BACK;
+        h[I_DU] = GO_RSL; h[I_DD] = GO_RSR; h[I_DL] = GO_RSD; h[I_DR] = GO_RSU;
+        /* Mit Nunchuk: Stick = linker Stick, Kreuz = Kreuz (nicht gedreht) */
+        b = gmap[1][0]; h = gmap[1][1];
+        b[I_L2] = GO_A; b[I_R2] = GO_RB; b[I_R1] = GO_B; b[I_L1] = GO_LB; b[I_A] = GO_Y; b[I_B] = GO_X;
+        b[I_START] = GO_START; b[I_SELECT] = GO_BACK;
+        b[I_DU] = GO_DU; b[I_DD] = GO_DD; b[I_DL] = GO_DL; b[I_DR] = GO_DR;
+        h[I_L1] = GO_LT; h[I_R2] = GO_RT; h[I_DU] = GO_L3; h[I_DD] = GO_R3; h[I_START] = GO_START; h[I_SELECT] = GO_BACK;
+    }
     layout_apply();
 }
 
@@ -323,7 +356,7 @@ static void cfg_defaults(void) {
         .stick_thr = 0.5f, .mouse_dz = 0.12f, .mouse_speed = 900.f, .mouse_curve = 1.8f,
         .scroll_speed = 1500.f, .combo_hold_ms = 1000, .combo_grace_ms = 80,
         .ov_rx = -2, .ov_ry = -2, .ov_l2 = -2, .ov_r2 = -2, .home_btn = BTN_MODE, .home_release_ms = 350, .debug = false, .home_tap = true,
-        .shift_in = I_R3, .wii_roll = true, .wii_edge = 0.03f, .wii_pointer = true, .wii_flip_x = true, .wii_flip_y = false, .wii_nun_flip_y = true,
+        .shift_in = I_R3, .wii_rumble = true, .wii_roll = true, .wii_edge = 0.03f, .wii_pointer = true, .wii_flip_x = true, .wii_flip_y = false, .wii_nun_flip_y = true,
         .layout = "default", .stick_base = 1, .stick_home = 2,
         .wii_tau = 0.2f, .wii_mode = 0, .wii_alt_mode = 1, .wii_rel_scale = 2500.f, .wii_x0 = 0.f, .wii_y0 = 0.f, .wii_x1 = 1.f, .wii_y1 = 1.f,
     };
@@ -369,6 +402,7 @@ static void cfg_apply_kv(const char *k, const char *v) {
     else if (!strcmp(k, "mouse_stick")) cfg.mouse_left = strcasecmp(v, "left") == 0;
     else if (!strcmp(k, "swap_ab")) cfg.swap_ab = parse_bool(v, cfg.swap_ab);
     else if (!strcmp(k, "rumble")) cfg.rumble = parse_bool(v, cfg.rumble);
+    else if (!strcmp(k, "gp_dpad_stick")) cfg.gp_dpad_stick = parse_bool(v, cfg.gp_dpad_stick);
     else if (!strcmp(k, "wii_rumble")) cfg.wii_rumble = parse_bool(v, cfg.wii_rumble);
     else if (!strcmp(k, "notify")) cfg.notify = parse_bool(v, cfg.notify);
     else if (!strcmp(k, "sounds")) cfg.sounds = parse_bool(v, cfg.sounds);
@@ -517,6 +551,15 @@ static void layout_apply(void) {
             if (m >= 0) { if (!strcmp(k + 6, "base")) cfg.stick_base = m; else if (!strcmp(k + 6, "home")) cfg.stick_home = m; }
             continue;
         }
+        if (!strncmp(k, "gside.", 6) || !strncmp(k, "gnun.", 5)) {          /* Gamepad-Modus: gside.base.A = lb */
+            int nun = k[1] == 'n', off = nun ? 5 : 6;
+            int hl = !strncmp(k + off, "home.", 5) ? 1 : !strncmp(k + off, "base.", 5) ? 0 : -1;
+            if (hl < 0) continue;
+            int in = input_by_name(k + off + 5), go = go_by_name(v);
+            if (in < 0 || in == I_HOME || go < 0) continue;
+            gmap[nun][hl][in] = (unsigned char)go;
+            continue;
+        }
         Action *map = !strncmp(k, "base.", 5) ? map_base : !strncmp(k, "home.", 5) ? map_home
                     : !strncmp(k, "wbase.", 6) ? wmap_base : !strncmp(k, "whome.", 6) ? wmap_home : NULL;
         if (!map) continue;
@@ -572,9 +615,42 @@ static void set_flag_file(bool on) {
         if (fd >= 0) close(fd);
     } else unlink(flag_path);
 }
+/* Wiimote-Rumble in einem eigenen kurzen Kindprozess: Beim direkten Rumble im Daemon blieb die Wiimote danach stumm bzw.
+ * vibrierte endlos. So kann ein Haenger im Treiber/Bluetooth den Daemon nie blockieren (alarm() beendet das Kind notfalls),
+ * die Wiedergabe wird dort immer auch explizit gestoppt und der Effekt geloescht. Kurzer Impuls, leicht verzoegert
+ * (nicht im selben Moment wie Greifen/Freigeben, Sound und Benachrichtigung). */
+static void rumble_async(const Pad *p, int ms) {
+    if (ms > 160) ms = 160;
+    pid_t pid = fork();
+    if (pid != 0) return;                             /* Eltern: fertig (SIGCHLD ist ignoriert, kein Zombie) */
+    alarm(3);
+    usleep(120 * 1000);
+    int fd = open(p->path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) _exit(1);
+    struct ff_effect e;
+    memset(&e, 0, sizeof e);
+    e.type = FF_RUMBLE; e.id = -1;
+    e.u.rumble.strong_magnitude = 0x6000; e.u.rumble.weak_magnitude = 0x4000;
+    e.replay.length = (uint16_t)ms;
+    if (ioctl(fd, EVIOCSFF, &e) == 0) {
+        struct input_event ev = { .type = EV_FF, .code = (uint16_t)e.id, .value = 1 };
+        if (write(fd, &ev, sizeof ev) < 0) { /* egal */ }
+        usleep((unsigned)(ms + 60) * 1000);
+        ev.value = 0;
+        if (write(fd, &ev, sizeof ev) < 0) { /* egal */ }
+        usleep(40 * 1000);
+        ioctl(fd, EVIOCRMFF, e.id);
+    }
+    close(fd);
+    _exit(0);
+}
 static void rumble(Pad *p, int ms) {
-    if (!cfg.rumble || !p->dev || p->fd < 0 || !p->ff_ok) return;
-    if (p->wii && !cfg.wii_rumble) return;      /* hid-wiimote: nach dem Rumble kamen keine Tasten mehr an (Modus-Wechsel per Wiimote) */
+    if (!cfg.rumble) return;
+    if (p->wii) {                                /* nur der Tasten-Knoten der Wiimote hat Rumble */
+        if (cfg.wii_rumble && p->wii == 1 && p->ff_ok) rumble_async(p, ms);
+        return;
+    }
+    if (!p->dev || p->fd < 0 || !p->ff_ok) return;
     struct ff_effect e;
     memset(&e, 0, sizeof e);
     e.type = FF_RUMBLE;
@@ -586,6 +662,15 @@ static void rumble(Pad *p, int ms) {
     p->ff_id = e.id;
     struct input_event ev = { .type = EV_FF, .code = (uint16_t)p->ff_id, .value = 1 };
     if (write(p->fd, &ev, sizeof ev) < 0) p->ff_ok = false;
+    p->rumble_off_at = clock_ms() + ms + 60;   /* der Treiber-Timer reicht nicht immer (Wiimote vibrierte endlos): selbst stoppen */
+}
+/* Rumble hart beenden: Wiedergabe stoppen UND den Effekt loeschen (loescht der Treiber, schaltet er den Motor ab) */
+static void rumble_stop(Pad *p) {
+    p->rumble_off_at = 0;
+    if (p->fd < 0 || p->ff_id < 0) return;
+    struct input_event ev = { .type = EV_FF, .code = (uint16_t)p->ff_id, .value = 0 };
+    if (write(p->fd, &ev, sizeof ev) < 0) { /* egal */ }
+    if (ioctl(p->fd, EVIOCRMFF, p->ff_id) == 0) p->ff_id = -1;
 }
 #else
 static void spawn_sh(const char *cmd) { (void)cmd; }
@@ -593,6 +678,7 @@ static void wii_cal_save(void) {}
 static void wii_cal_notify(const char *msg) { (void)msg; }
 static void set_flag_file(bool on) { rec_add("FLAG=%d ", on); }
 static void rumble(Pad *p, int ms) { (void)p; (void)ms; }
+static void rumble_stop(Pad *p) { p->rumble_off_at = 0; }
 #endif
 
 static void pad_grab(Pad *p, bool on) {
@@ -609,47 +695,91 @@ static void pad_grab(Pad *p, bool on) {
 /* ─────────────────────────────── Gamepad-Modus ───────────────────────────────
  * Im Gamepad-Modus (Modus "Controller") erscheinen Wiimote + Nunchuk als ein normales Xbox-artiges Gamepad
  * ("TrafkPad Virtual Gamepad"). Echte Gamepads werden dann nicht abgefangen - sie gehoeren direkt den Spielen.
- *   Wiimote 1/2 = A/B, A/B-Knopf = LT/RT, Z/C = LB/RB, +/- = Start/Select, Home = Guide, Kreuz = Hat
- *   Nunchuk-Stick = linker Stick, IR-Zeiger (Abstand zur Bildschirmmitte) = rechter Stick */
+ * Die Belegung (gmap) haengt davon ab, ob ein Nunchuk steckt:
+ *   ohne Nunchuk (Wiimote seitlich, 1/2 rechts): 1/2 = A/B, A-Knopf/B-Knopf = LB/RB, +/- = Start/Back, Kreuz (gedreht) = Kreuz,
+ *     Home + 1/2 = Y/X, Home + A/B = LT/RT, Home + Kreuz = rechter Stick
+ *   mit Nunchuk: Stick = linker Stick, Kreuz = Kreuz, A = A, B = RB, C = B, Z = LB, 1 = Y, 2 = X,
+ *     Home + Z/B = LT/RT, Home + hoch/runter = L3/R3, IR-Zeiger (Abstand zur Bildschirmmitte) = rechter Stick
+ * Home allein (kurz getippt) = Guide-Knopf. */
+static unsigned char gp_out[I_COUNT];                    /* welche Ausgabe haengt gerade an welchem Eingang (zum richtigen Loslassen) */
 static bool gp_in[I_COUNT];
-static int gp_lx, gp_ly, gp_rx, gp_ry;
+static bool gp_dig[8];                                   /* digitale Stick-Richtungen: LSU LSD LSL LSR RSU RSD RSL RSR */
+static float gp_al[2], gp_ar[2];                         /* analoge Werte: linker Stick (Nunchuk), rechter Stick (IR) */
+static int gp_lx, gp_ly, gp_rx, gp_ry;                   /* zuletzt ausgegebene Achsenwerte */
 static bool gp_hat[4];                                   /* hoch, runter, links, rechts */
+static bool gp_home, gp_home_used;
 
+static int gp_axis(float v) { return (int)(clampf(v, -1.f, 1.f) * 32767.f); }
 static void gpad_hat(void) {
     gout_abs(ABS_HAT0X, (gp_hat[3] ? 1 : 0) - (gp_hat[2] ? 1 : 0));
     gout_abs(ABS_HAT0Y, (gp_hat[1] ? 1 : 0) - (gp_hat[0] ? 1 : 0));
 }
-static void gpad_input(int i, bool d) {
+/* Sticks neu berechnen: digitale Richtungen (z.B. gedrehtes Kreuz) haben Vorrang vor dem analogen Wert */
+static void gpad_sticks(void) {
+    float v[4];
+    for (int s = 0; s < 2; s++) {
+        const bool *d = gp_dig + s * 4;                  /* U D L R */
+        float dx = (d[3] ? 1.f : 0.f) - (d[2] ? 1.f : 0.f), dy = (d[1] ? 1.f : 0.f) - (d[0] ? 1.f : 0.f);
+        const float *a = s ? gp_ar : gp_al;
+        v[s * 2] = dx != 0.f ? dx : a[0]; v[s * 2 + 1] = dy != 0.f ? dy : a[1];
+    }
+    int x = gp_axis(v[0]), y = gp_axis(v[1]), rx = gp_axis(v[2]), ry = gp_axis(v[3]);
+    if (x != gp_lx)   { gp_lx = x;   gout_abs(ABS_X, x); }
+    if (y != gp_ly)   { gp_ly = y;   gout_abs(ABS_Y, y); }
+    if (rx != gp_rx)  { gp_rx = rx;  gout_abs(ABS_RX, rx); }
+    if (ry != gp_ry)  { gp_ry = ry;  gout_abs(ABS_RY, ry); }
+}
+static void gpad_left(float x, float y)  { gp_al[0] = x; gp_al[1] = y; gpad_sticks(); }
+static void gpad_right(float x, float y) { gp_ar[0] = x; gp_ar[1] = y; gpad_sticks(); }
+
+static void gpad_out(int go, bool d) {
     int v = d ? 1 : 0;
-    gp_in[i] = d;
-    switch (i) {
-    case I_A: gout_btn(BTN_SOUTH, v); break;      case I_B: gout_btn(BTN_EAST, v); break;
-    case I_X: gout_btn(BTN_NORTH, v); break;      case I_Y: gout_btn(BTN_WEST, v); break;
-    case I_L1: gout_btn(BTN_TL, v); break;        case I_R1: gout_btn(BTN_TR, v); break;
-    case I_L2: gout_btn(BTN_TL2, v); gout_abs(ABS_Z, d ? 255 : 0); break;
-    case I_R2: gout_btn(BTN_TR2, v); gout_abs(ABS_RZ, d ? 255 : 0); break;
-    case I_SELECT: gout_btn(BTN_SELECT, v); break; case I_START: gout_btn(BTN_START, v); break;
-    case I_HOME: gout_btn(BTN_MODE, v); break;
-    case I_L3: gout_btn(BTN_THUMBL, v); break;    case I_R3: gout_btn(BTN_THUMBR, v); break;
-    case I_DU: gp_hat[0] = d; gpad_hat(); break;  case I_DD: gp_hat[1] = d; gpad_hat(); break;
-    case I_DL: gp_hat[2] = d; gpad_hat(); break;  case I_DR: gp_hat[3] = d; gpad_hat(); break;
+    switch (go) {
+    case GO_A: gout_btn(BTN_SOUTH, v); break;      case GO_B: gout_btn(BTN_EAST, v); break;
+    case GO_X: gout_btn(BTN_NORTH, v); break;      case GO_Y: gout_btn(BTN_WEST, v); break;
+    case GO_LB: gout_btn(BTN_TL, v); break;        case GO_RB: gout_btn(BTN_TR, v); break;
+    case GO_LT: gout_btn(BTN_TL2, v); gout_abs(ABS_Z, d ? 255 : 0); break;
+    case GO_RT: gout_btn(BTN_TR2, v); gout_abs(ABS_RZ, d ? 255 : 0); break;
+    case GO_BACK: gout_btn(BTN_SELECT, v); break;  case GO_START: gout_btn(BTN_START, v); break;
+    case GO_GUIDE: gout_btn(BTN_MODE, v); break;
+    case GO_L3: gout_btn(BTN_THUMBL, v); break;    case GO_R3: gout_btn(BTN_THUMBR, v); break;
+    case GO_DU: gp_hat[0] = d; gpad_hat(); break;  case GO_DD: gp_hat[1] = d; gpad_hat(); break;
+    case GO_DL: gp_hat[2] = d; gpad_hat(); break;  case GO_DR: gp_hat[3] = d; gpad_hat(); break;
+    case GO_LSU: case GO_LSD: case GO_LSL: case GO_LSR: case GO_RSU: case GO_RSD: case GO_RSL: case GO_RSR:
+        gp_dig[go - GO_LSU] = d; gpad_sticks(); break;
     default: break;
     }
 }
-static int gp_axis(float v) { return (int)(clampf(v, -1.f, 1.f) * 32767.f); }
-static void gpad_left(float x, float y) {
-    int ax = gp_axis(x), ay = gp_axis(y);
-    if (ax != gp_lx) { gp_lx = ax; gout_abs(ABS_X, ax); }
-    if (ay != gp_ly) { gp_ly = ay; gout_abs(ABS_Y, ay); }
+/* steckt zur Wiimote (bzw. zu diesem Geraet) ein Nunchuk? */
+static bool wii_has_nunchuk(const Pad *src) {
+    for (int i = 0; i < MAX_PADS; i++)
+        if (pads[i] && pads[i]->wii == 2 && (!src->uniq[0] || !pads[i]->uniq[0] || !strcmp(pads[i]->uniq, src->uniq))) return true;
+    return false;
 }
-static void gpad_right(float x, float y) {
-    int ax = gp_axis(x), ay = gp_axis(y);
-    if (ax != gp_rx) { gp_rx = ax; gout_abs(ABS_RX, ax); }
-    if (ay != gp_ry) { gp_ry = ay; gout_abs(ABS_RY, ay); }
+/* Ein logischer Wiimote-Eingang im Gamepad-Modus */
+static void gpad_input(Pad *p, int i, bool d) {
+    if (i == I_HOME) {
+        if (d) { gp_home = true; gp_home_used = false; }
+        else { gp_home = false; if (!gp_home_used) { gpad_out(GO_GUIDE, true); gpad_out(GO_GUIDE, false); } }
+        return;
+    }
+    if (d) {
+        if (gp_in[i]) return;
+        if (gp_home) gp_home_used = true;
+        int go = gmap[wii_has_nunchuk(p) ? 1 : 0][gp_home ? 1 : 0][i];
+        gp_in[i] = true; gp_out[i] = (unsigned char)go;
+        gpad_out(go, true);
+    } else if (gp_in[i]) {
+        gp_in[i] = false;
+        gpad_out(gp_out[i], false);
+    }
 }
 static void gpad_release_all(void) {
-    for (int i = 0; i < I_COUNT; i++) if (gp_in[i]) gpad_input(i, false);
-    gpad_left(0, 0); gpad_right(0, 0);
+    for (int i = 0; i < I_COUNT; i++) if (gp_in[i]) gpad_input(NULL, i, false);
+    for (int k = 0; k < 8; k++) gp_dig[k] = false;
+    gp_home = false;
+    gp_al[0] = gp_al[1] = gp_ar[0] = gp_ar[1] = 0;
+    gpad_sticks();
 }
 
 /* ─────────────────────────────── Modus-Wechsel ─────────────────────────────── */
@@ -677,12 +807,14 @@ static void pad_apply_mode(Pad *p) {
     pad_grab(p, mode_grabs(p));
 }
 
+static void ir_reset_orientation(void);
 static void set_mode(int m, bool announce) {
     if (cur_mode() == m) return;
     if (g.active) release_all_outputs();
     if (g.gpad) gpad_release_all();
     g.active = m == MODE_KEYBOARD;
     g.gpad = m == MODE_GAMEPAD;
+    ir_reset_orientation();                     /* Wiimote wurde evtl. gedreht (seitlich <-> Zeigen): Rollwinkel neu bestimmen */
     for (int i = 0; i < MAX_PADS; i++) if (pads[i]) pad_apply_mode(pads[i]);
     set_flag_file(g.active);
     logf_("Controller-Modus: %s", m == MODE_KEYBOARD ? "TASTATUR" : m == MODE_GAMEPAD ? "GAMEPAD" : "AUS");
@@ -763,6 +895,12 @@ static size_t dump_maps(char *out, size_t n) {
             action_str(lay ? &wmap_home[i] : &wmap_base[i], a, sizeof a);
             if (l < n) l += (size_t)snprintf(out + l, n - l, "%s.%s=%s\n", lay ? "whome" : "wbase", INPUT_NAMES[i], a);
         }
+    for (int nun = 0; nun < 2; nun++)
+        for (int lay = 0; lay < 2; lay++)
+            for (int i = 0; i < I_COUNT; i++) {
+                if (i == I_HOME || i == I_L3 || i == I_R3 || (i >= I_SLU && i <= I_SLR) || i >= I_E1) continue;
+                if (l < n) l += (size_t)snprintf(out + l, n - l, "%s.%s.%s=%s\n", nun ? "gnun" : "gside", lay ? "home" : "base", INPUT_NAMES[i], GO_NAMES[gmap[nun][lay][i]]);
+            }
     return l < n ? l : n - 1;
 }
 static void pressed_str(char *out, size_t n) {
@@ -835,7 +973,7 @@ static void on_input_change(Pad *p, int i, bool down) {
               p->ignore[i] ? " [ignoriert: schon beim Einschalten gehalten]" : "", p->home ? " [Home gehalten]" : "");
     if (g.gpad) {                              /* Gamepad-Modus: Wiimote-Eingaben gehen als Gamepad nach aussen */
         if (p->ignore[i]) { if (!down) p->ignore[i] = false; combo_check(p); return; }
-        if (p->wii == 1 && i != I_SLU && i != I_SLD && i != I_SLL && i != I_SLR && i < I_E1) gpad_input(i, down);
+        if (p->wii == 1 && i != I_SLU && i != I_SLD && i != I_SLL && i != I_SLR && i < I_E1) gpad_input(p, i, down);
         combo_check(p);
         return;
     }
@@ -1123,6 +1261,7 @@ static void hypr_line(const char *line) {
 /* IR-Zeiger */
 static struct {
     bool have2, vis, init, theta_ok;
+    int64_t lost_at;         /* seit wann der Zeiger nicht mehr gesehen wird (ms) */
     float theta;             /* Rollwinkel der Sensorleiste im Kamerabild (rad), fortlaufend verfolgt */
     float pa[2], pb[2], mid[2];
     float u, v;              /* roh, normiert 0..1 (nach Spiegelung) */
@@ -1132,13 +1271,15 @@ static struct {
     bool dirty, fresh;       /* neue Rohdaten da / Zeiger gerade neu aufgetaucht */
     Pad *pad;                /* IR-Knoten */
 } ir;
+static void ir_reset_orientation(void) { ir.theta_ok = false; ir.have2 = false; }
 static bool ir_vis_now(void) { return ir.vis; }
 static float ir_u_now(void) { return ir.u; }
 static float ir_v_now(void) { return ir.v; }
 
 
 static void ir_process(const int pts[][2], int n) {
-    if (n <= 0) { ir.vis = false; return; }
+    if (n <= 0) { if (ir.vis) ir.lost_at = clock_ms(); ir.vis = false; return; }
+    if (!ir.vis && ir.theta_ok && ir.lost_at && clock_ms() - ir.lost_at > 800) ir.theta_ok = false;   /* lange weg: Winkel neu bestimmen (sonst bleibt die 180-Grad-Wahl von frueher haengen) */
     float mx_, my_;
     if (n >= 2) {
         int bi = 0, bj = 1; float bd = -1;
@@ -1202,8 +1343,8 @@ static void ir_emit(float dt) {
     }
     if (g.gpad && cfg.wii_pointer && !monitoring()) {          /* Gamepad-Modus: Zeigerabstand zur Mitte = rechter Stick */
         float vx = (ir.sx - 0.5f) * 2.f, vy = (ir.sy - 0.5f) * 2.f, dz = 0.12f, mag = hypotf(vx, vy);
-        if (mag > dz) { float k = clampf((mag - dz) / (1.f - dz), 0.f, 1.f) / mag; gpad_right(vx * k, vy * k); }
-        else gpad_right(0, 0);
+        if (ir.pad && wii_has_nunchuk(ir.pad) && mag > dz) { float k = clampf((mag - dz) / (1.f - dz), 0.f, 1.f) / mag; gpad_right(vx * k, vy * k); }
+        else gpad_right(0, 0);               /* seitlich ohne Nunchuk wird der Zeiger nicht gebraucht (Wiimote liegt quer) */
         return;
     }
     if (!g.active || !cfg.wii_pointer || monitoring()) return;
@@ -1296,6 +1437,7 @@ static bool tick(int64_t now) {
     for (int n = 0; n < MAX_PADS; n++) {
         Pad *p = pads[n];
         if (!p) continue;
+        if (p->rumble_off_at) { if (now >= p->rumble_off_at) rumble_stop(p); else need = true; }
         if (p->home_rel_pending) {
             if (now >= p->home_rel_at) { p->home_rel_pending = false; set_src(p, I_HOME, false, false); return true; }
             need = true;
@@ -1419,6 +1561,7 @@ static bool need_tick(void) {
     for (int n = 0; n < MAX_PADS; n++) {
         Pad *p = pads[n];
         if (!p) continue;
+        if (p->rumble_off_at) return true;
         if (p->combo_armed || p->mcombo_armed || p->home_rel_pending || (g.active && rstick_live(p))) return true;
         for (int i = 0; i < I_COUNT; i++) if (g.active && p->held_valid[i] && p->held[i].kind == 3) return true;
         if (p->wii == 3 && (ir.dirty || (ir.vis && (g.active || g.gpad) && cfg.wii_pointer))) return true;
@@ -1431,6 +1574,7 @@ static void update_tick(void) { tick_set(need_tick()); }
 static void pad_close(Pad *p) {
     if (ir.pad == p) { ir.pad = NULL; ir.vis = false; ir.dirty = false; }
     for (int k = 0; k < I_COUNT; k++) if (p->held_valid[k]) release_action(p, k);
+    if (p->rumble_off_at) rumble_stop(p);
     if (p->fd >= 0) epoll_ctl(epfd, EPOLL_CTL_DEL, p->fd, NULL);
     if (p->dev) libevdev_free(p->dev);
     if (p->fd >= 0) close(p->fd);
@@ -1704,7 +1848,7 @@ static void handle_cmd(int c) {
         else if (!was_enabled) { apply_enabled(false); set_active(cfg.start_active, false); }
         snprintf(reply, sizeof reply, "ok reloaded enabled=%d", cfg.enabled);
     } else if (!strcmp(buf, "dump")) {
-        char big[6144]; size_t l = dump_maps(big, sizeof big);
+        char big[12288]; size_t l = dump_maps(big, sizeof big);
         (void)!write(c, big, l);
         return;
     } else if (!strcmp(buf, "extras")) {          /* Zusatztasten des ersten Gamepads: "E1=BTN_C E2=..." */
@@ -2363,7 +2507,7 @@ int main(void) {
             CHECK(map_base[I_DU].kind == 3 && map_base[I_L2].kind == 0, "Layout: Scroll + none");
             CHECK(map_base[I_B].code == KEY_LEFTCTRL, "Layout: kaputte Zeile ignoriert");
             CHECK(cfg.stick_base == 0 && cfg.stick_home == 1, "Layout: Stick-Modi");
-            char big[6144]; dump_maps(big, sizeof big);
+            char big[12288]; dump_maps(big, sizeof big);
             CHECK(strstr(big, "base.A=enter") && strstr(big, "home.A=ctrl+c") && strstr(big, "layout=spiel") && strstr(big, "stick.home=mouse"), "dump_maps");
             /* Scroll-Aktion laeuft im Tick, solange gehalten */
             Pad *sp = mk(); pads[5] = sp; g.active = true; clear();
@@ -2398,7 +2542,7 @@ int main(void) {
             snprintf(cfg.layout, sizeof cfg.layout, "wiitest"); build_maps();
             CHECK(wmap_base[I_L2].code == KEY_ENTER && map_base[I_L2].kind == 0, "wbase. nur fuer Wiimote, base. nur fuer Gamepad");
             CHECK(wmap_home[I_A].code == KEY_C && map_home[I_A].kind == 0, "whome.");
-            char big[6144]; dump_maps(big, sizeof big);
+            char big[12288]; dump_maps(big, sizeof big);
             CHECK(strstr(big, "wbase.L2=enter") && strstr(big, "whome.A=ctrl+c") && strstr(big, "base.L2=none"), "dump enthaelt Wiimote-Belegung");
             Pad *keep[MAX_PADS]; memcpy(keep, pads, sizeof keep); memset(pads, 0, sizeof pads);
             Pad *wp = mk(); wp->wii = 1; pads[3] = wp; Pad *gp = mk(); pads[4] = gp;
@@ -2423,38 +2567,76 @@ int main(void) {
             tick(clock_ms() + 700); CHECK(wii_mode_eff() == 0, "und nochmal: zurueck auf absolut (abs -> rel -> joy -> abs)");
             set_src(wp, I_A, false, false); set_src(wp, I_B, false, false);
 
-            /* Gamepad-Modus: Wiimote + Nunchuk als virtuelles Gamepad */
+            /* Gamepad-Modus: Wiimote (+ Nunchuk) als virtuelles Gamepad */
             {
                 cfg_defaults(); build_maps();
-                Pad *np = mk(); np->wii = 2; np->cx = 128; np->cy = 128; pads[2] = np;
                 set_mode(MODE_GAMEPAD, false); clear();
                 CHECK(!g.active && g.gpad && cur_mode() == MODE_GAMEPAD, "Gamepad-Modus aktiv");
                 CHECK(wp->grabbed && !gp->grabbed, "Gamepad-Modus: Wiimote abgefangen, echtes Pad frei");
+                /* --- Wiimote seitlich, ohne Nunchuk --- */
                 set_src(wp, I_A, false, true);
-                CHECK(hasf("gb%d=1", BTN_SOUTH) && !has("K"), "Wiimote 1 = A-Knopf, keine Tastatur '%s'", rec);
+                CHECK(hasf("gb%d=1", BTN_SOUTH) && !has("K"), "seitlich: Wiimote 1 = A '%s'", rec);
                 set_src(wp, I_A, false, false); CHECK(hasf("gb%d=0", BTN_SOUTH), "los");
-                clear(); set_src(wp, I_L2, false, true);
-                CHECK(hasf("gb%d=1", BTN_TL2) && hasf("ga%d:255", ABS_Z), "Wiimote-A = linker Trigger '%s'", rec);
+                clear(); set_src(wp, I_B, false, true); CHECK(hasf("gb%d=1", BTN_EAST), "seitlich: 2 = B"); set_src(wp, I_B, false, false);
+                clear(); set_src(wp, I_L2, false, true); CHECK(hasf("gb%d=1", BTN_TL) && !hasf("ga%d", ABS_Z), "seitlich: A-Knopf = LB '%s'", rec);
                 set_src(wp, I_L2, false, false);
-                clear(); set_src(wp, I_R2, false, true);
-                CHECK(hasf("gb%d=1", BTN_TR2) && hasf("ga%d:255", ABS_RZ), "Wiimote-B = rechter Trigger");
+                clear(); set_src(wp, I_R2, false, true); CHECK(hasf("gb%d=1", BTN_TR), "seitlich: B-Knopf = RB"); set_src(wp, I_R2, false, false);
+                clear(); set_src(wp, I_DU, false, true); CHECK(hasf("ga%d:-1", ABS_HAT0X), "seitlich: Kreuz oben = Pad links (gedreht) '%s'", rec);
+                set_src(wp, I_DU, false, false); CHECK(hasf("ga%d:0", ABS_HAT0X), "Kreuz los");
+                clear(); set_src(wp, I_DR, false, true); CHECK(hasf("ga%d:-1", ABS_HAT0Y), "seitlich: Kreuz rechts = Pad hoch '%s'", rec);
+                set_src(wp, I_DR, false, false);
+                clear(); set_src(wp, I_DL, false, true); CHECK(hasf("ga%d:1", ABS_HAT0Y), "seitlich: Kreuz links = Pad runter");
+                set_src(wp, I_DL, false, false);
+                clear(); set_src(wp, I_START, false, true); CHECK(hasf("gb%d=1", BTN_START), "+ = Start"); set_src(wp, I_START, false, false);
+                clear(); set_src(wp, I_SELECT, false, true); CHECK(hasf("gb%d=1", BTN_SELECT), "- = Back"); set_src(wp, I_SELECT, false, false);
+                /* Home-Ebene seitlich */
+                clear(); set_src(wp, I_HOME, false, true); set_src(wp, I_A, false, true);
+                CHECK(hasf("gb%d=1", BTN_WEST) && !hasf("gb%d=1", BTN_SOUTH) && !hasf("gb%d", BTN_MODE), "seitlich Home + 1 = Y '%s'", rec);
+                set_src(wp, I_A, false, false); set_src(wp, I_HOME, false, false);
+                CHECK(!hasf("gb%d=1", BTN_MODE), "Home als Ebene benutzt: kein Guide");
+                clear(); set_src(wp, I_HOME, false, true); set_src(wp, I_B, false, true); CHECK(hasf("gb%d=1", BTN_NORTH), "seitlich Home + 2 = X");
+                set_src(wp, I_B, false, false);
+                set_src(wp, I_L2, false, true); CHECK(hasf("gb%d=1", BTN_TL2) && hasf("ga%d:255", ABS_Z), "seitlich Home + A-Knopf = LT '%s'", rec);
+                set_src(wp, I_L2, false, false);
+                set_src(wp, I_R2, false, true); CHECK(hasf("gb%d=1", BTN_TR2) && hasf("ga%d:255", ABS_RZ), "seitlich Home + B-Knopf = RT");
                 set_src(wp, I_R2, false, false);
-                clear(); set_src(wp, I_DU, false, true); CHECK(hasf("ga%d:-1", ABS_HAT0Y), "Kreuz hoch = Hat -1 '%s'", rec);
+                clear(); set_src(wp, I_DU, false, true); CHECK(hasf("ga%d:-32767", ABS_RX), "seitlich Home + Kreuz oben = rechter Stick links '%s'", rec);
+                set_src(wp, I_DU, false, false); CHECK(hasf("ga%d:0", ABS_RX), "rechter Stick zurueck"); set_src(wp, I_HOME, false, false);
+                clear(); set_src(wp, I_HOME, false, true); set_src(wp, I_HOME, false, false);
+                CHECK(hasf("gb%d=1", BTN_MODE) && hasf("gb%d=0", BTN_MODE), "Home kurz getippt = Guide '%s'", rec);
+                /* Kreuz als linker Stick (Einstellung gp_dpad_stick) */
+                cfg_apply_kv("gp_dpad_stick", "true"); build_maps(); clear();
+                set_src(wp, I_DU, false, true); CHECK(hasf("ga%d:-32767", ABS_X) && !hasf("ga%d", ABS_HAT0X), "gp_dpad_stick: Kreuz oben = Stick links '%s'", rec);
+                set_src(wp, I_DU, false, false); CHECK(hasf("ga%d:0", ABS_X), "Stick zurueck");
+                cfg_apply_kv("gp_dpad_stick", "false"); build_maps();
+
+                /* --- mit Nunchuk --- */
+                Pad *np = mk(); np->wii = 2; np->cx = 128; np->cy = 128; pads[2] = np;
+                clear(); set_src(wp, I_L2, false, true); CHECK(hasf("gb%d=1", BTN_SOUTH), "Nunchuk: A-Knopf = A '%s'", rec); set_src(wp, I_L2, false, false);
+                clear(); set_src(wp, I_R2, false, true); CHECK(hasf("gb%d=1", BTN_TR), "Nunchuk: B-Knopf = RB"); set_src(wp, I_R2, false, false);
+                clear(); set_src(wp, I_R1, false, true); CHECK(hasf("gb%d=1", BTN_EAST), "Nunchuk: C = B"); set_src(wp, I_R1, false, false);
+                clear(); set_src(wp, I_L1, false, true); CHECK(hasf("gb%d=1", BTN_TL), "Nunchuk: Z = LB"); set_src(wp, I_L1, false, false);
+                clear(); set_src(wp, I_A, false, true); CHECK(hasf("gb%d=1", BTN_WEST), "Nunchuk: 1 = Y"); set_src(wp, I_A, false, false);
+                clear(); set_src(wp, I_B, false, true); CHECK(hasf("gb%d=1", BTN_NORTH), "Nunchuk: 2 = X"); set_src(wp, I_B, false, false);
+                clear(); set_src(wp, I_DU, false, true); CHECK(hasf("ga%d:-1", ABS_HAT0Y), "Nunchuk: Kreuz oben = Pad hoch (nicht gedreht) '%s'", rec);
                 set_src(wp, I_DU, false, false); CHECK(hasf("ga%d:0", ABS_HAT0Y), "Kreuz los");
-                clear(); set_src(wp, I_HOME, false, true); CHECK(hasf("gb%d=1", BTN_MODE) && !has("K"), "Home = Guide-Knopf '%s'", rec);
+                clear(); set_src(wp, I_HOME, false, true); set_src(wp, I_L1, false, true);
+                CHECK(hasf("gb%d=1", BTN_TL2) && hasf("ga%d:255", ABS_Z), "Nunchuk: Home + Z = LT '%s'", rec); set_src(wp, I_L1, false, false);
+                set_src(wp, I_R2, false, true); CHECK(hasf("gb%d=1", BTN_TR2), "Nunchuk: Home + B-Knopf = RT"); set_src(wp, I_R2, false, false);
+                set_src(wp, I_DU, false, true); CHECK(hasf("gb%d=1", BTN_THUMBL), "Nunchuk: Home + hoch = L3"); set_src(wp, I_DU, false, false);
+                set_src(wp, I_DD, false, true); CHECK(hasf("gb%d=1", BTN_THUMBR), "Nunchuk: Home + runter = R3"); set_src(wp, I_DD, false, false);
                 set_src(wp, I_HOME, false, false);
-                clear(); set_src(wp, I_START, false, true); CHECK(hasf("gb%d=1", BTN_START), "+ = Start");
-                set_src(wp, I_START, false, false);
                 clear(); wii_nunchuk(np, EV_ABS, ABS_HAT0X, 128 + 95);
                 CHECK(hasf("ga%d:32767", ABS_X) && !has("K"), "Nunchuk-Stick rechts = linker Stick, keine Taste D '%s'", rec);
                 wii_nunchuk(np, EV_ABS, ABS_HAT0X, 128);
-                clear(); wii_nunchuk(np, EV_KEY, BTN_Z, 1); CHECK(hasf("gb%d=1", BTN_TL), "Z = LB");
-                wii_nunchuk(np, EV_KEY, BTN_Z, 0);
                 clear(); ir.init = true; ir.fresh = false; ir.vis = true; ir.sx = ir.tx = 1.0f; ir.sy = ir.ty = 0.5f;
+                Pad *ip = mk(); ip->wii = 3; ir.pad = ip;
                 ir_emit(0.016f);
-                CHECK(hasf("ga%d:32767", ABS_RX) && !has("R0:") && !has("A0:"), "IR-Zeiger rechts = rechter Stick '%s'", rec);
+                CHECK(hasf("ga%d:32767", ABS_RX) && !has("R0:") && !has("A0:"), "Nunchuk: IR-Zeiger rechts = rechter Stick '%s'", rec);
                 ir.sx = ir.tx = 0.5f; clear(); ir_emit(0.016f); CHECK(hasf("ga%d:0", ABS_RX), "Zeiger in der Mitte = Stick 0");
-                ir.vis = false;
+                pads[2] = NULL; free(np);                       /* Nunchuk ab: Zeiger zaehlt nicht mehr */
+                ir.sx = ir.tx = 1.0f; clear(); ir_emit(0.016f); CHECK(!hasf("ga%d:32767", ABS_RX), "ohne Nunchuk: IR-Zeiger ohne Wirkung '%s'", rec);
+                ir.pad = NULL; free(ip); ir.vis = false;
                 clear(); set_src(gp, I_A, false, true); set_src(gp, I_A, false, false);
                 CHECK(rec[0] == 0, "echtes Pad im Gamepad-Modus: nichts ausgegeben '%s'", rec);
                 set_src(wp, I_B, false, true); clear();
@@ -2462,8 +2644,10 @@ int main(void) {
                 CHECK(hasf("gb%d=0", BTN_EAST), "Moduswechsel laesst keine Gamepad-Taste haengen '%s'", rec);
                 set_src(wp, I_B, false, false);
                 CHECK(!wp->grabbed && !gp->grabbed, "AUS: alles frei");
+                ir.theta_ok = true;
                 set_mode(MODE_KEYBOARD, false); CHECK(wp->grabbed && gp->grabbed, "Tastatur: alle abgefangen");
-                pads[2] = NULL; free(np); g.active = true; clear();
+                CHECK(!ir.theta_ok, "Moduswechsel setzt den Rollwinkel zurueck (Zeiger oben/unten nicht vertauscht)");
+                g.active = true; clear();
             }
             cfg_apply_kv("wii_mode_combo", "none"); CHECK(cfg.wii_mode_mask == 0, "Modus-Kombi aus");
             cfg_apply_kv("wii_mode_combo", "L2+R2"); CHECK(cfg.wii_mode_mask == ((1u << I_L2) | (1u << I_R2)), "Modus-Kombi A+B der Wiimote");

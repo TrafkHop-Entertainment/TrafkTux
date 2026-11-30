@@ -7,6 +7,16 @@
 
 hl.permission("/usr/(bin|local/bin)/hyprpm", "plugin", "allow")
 
+-- WICHTIG - keine Benachrichtigungen in dieser Datei!
+-- Die Datei wird bei JEDEM Config-Einlesen ausgewertet, auch beim allerersten
+-- Start, wenn hyprpm die Plugins noch gar nicht geladen hat (das passiert erst
+-- spaeter in Autostart.lua). "if hl.plugin.X ... else notify" meldete deshalb
+-- bei jedem Start "nicht geladen", obwohl das Plugin Sekunden spaeter lief, und
+-- bei jedem hyprctl reload erneut. Ob ein aktiviertes Plugin wirklich fehlt,
+-- prueft jetzt HyprpmCheck.sh EINMAL nach dem Laden (siehe Autostart.lua).
+-- Hier wird nur konfiguriert, was gerade geladen ist; fehlt ein Plugin
+-- (z.B. weil HyprpmSync.sh es entfernt hat), wird es still uebersprungen.
+
 -- Touch-Geste: Grundsensitivität/Timing fuer hyprgrass (die eigentlichen
 -- Gesten-Binds dazu liegen in Controls.lua)
 --
@@ -30,10 +40,6 @@ if hl.plugin and hl.plugin.hyprgrass then
             },
         },
     })
-else
-    hl.exec_cmd(
-        "bash -c \"notify-send 'Hyprland' 'hyprgrass nicht geladen - Touch-Gesten deaktiviert (siehe: hyprctl plugin list)' -u critical || true\""
-    )
 end
 
 -- hypr-kinetic-scroll: kompositor-seitiges kinetisches (inertiales)
@@ -64,8 +70,4 @@ if hl.plugin and hl.plugin.kinetic_scroll then
     -- (statt disabled_classes im INI-Stil):
     -- hl.plugin.kinetic_scroll.disable("org.telegram.desktop")
     -- hl.plugin.kinetic_scroll.disable("steam")
-else
-    hl.exec_cmd(
-        "bash -c \"notify-send 'Hyprland' 'hypr-kinetic-scroll nicht geladen (siehe: hyprctl plugin list)' -u critical || true\""
-    )
 end

@@ -3982,6 +3982,37 @@ def _bt_is_wiimote(name: str) -> bool:
     return (name or "").startswith("Nintendo RVL")
 
 _BT_NAMELESS_RE = re.compile(r'^([0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}$')
+_BT_MFR_RE = re.compile(r'ManufacturerData\.Key:\s*0x([0-9a-fA-F]+)')
+# Namenlose BLE-Geraete (z.B. Switch-2-Controller melden gar keinen Namen) nach dem Hersteller benennen
+_BT_VENDOR_NAMES = {0x0553: "Nintendo Switch 2 controller"}
+# Hersteller-Kennungen (Bluetooth SIG company id) fuer sonstige namenlose Geraete in der Naehe
+_BT_COMPANY = {0x004C: "Apple", 0x0006: "Microsoft", 0x0075: "Samsung", 0x00E0: "Google", 0x0553: "Nintendo", 0x0087: "Garmin",
+               0x0059: "Nordic", 0x02E5: "Espressif", 0x038F: "Xiaomi", 0x0171: "Amazon", 0x012D: "Sony", 0x009E: "Bose",
+               0x01DA: "Logitech"}
+
+def _bt_probe(d: dict) -> dict:
+    """Fragt BlueZ nach einem noch nicht gekoppelten Geraet: ist es JETZT in Reichweite (RSSI = vom Scan gesehen,
+    oder verbunden)? Alte, nur vertraute/zwischengespeicherte Eintraege (z.B. ausgeschaltete Wiimotes, die per trust
+    dauerhaft in der Geraeteliste stehen) haben keinen RSSI und sollen nicht als "neue Geraete" erscheinen.
+    Namenlose Geraete bekommen, wenn der Hersteller bekannt ist, einen Namen."""
+    info = _bt(f"info {d['mac']}", timeout=5)
+    d = dict(d)
+    d["nearby"] = ("RSSI:" in info) or ("Connected: yes" in info)
+    if _BT_NAMELESS_RE.match(d["name"]):
+        d["unnamed"] = True
+        company = None
+        for m in _BT_MFR_RE.finditer(info):
+            cid = int(m.group(1), 16)
+            if cid in _BT_VENDOR_NAMES:
+                d["name"] = _BT_VENDOR_NAMES[cid]
+                d["unnamed"] = False          # erkannt: zaehlt als benanntes Geraet
+                company = None
+                break
+            company = company or _BT_COMPANY.get(cid)
+        else:
+            tail = d["mac"][-5:]
+            d["name"] = (f"{company} device" if company else "Unknown device") + f" ({tail})"
+    return d
 _BT_ANSI_RE = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\r')
 _BT_PROMPT_PREFIX_RE = re.compile(r'^(\[[^\]]*\]#\s*)+')
 _BT_RE_YESNO = re.compile(r'^\[agent\]\s*(?P<text>.*?)\s*\(yes/no\):?$', re.I)
@@ -4221,13 +4252,15 @@ def _bt_snapshot() -> dict:
     for d in paired:
         d["connected"] = d["mac"] in connected
     snap["paired"] = paired
-    for d in all_devs:
-        if d["mac"] in paired_macs:
-            continue
-        if _BT_NAMELESS_RE.match(d["name"]):
-            snap["hidden"] += 1
-        else:
-            snap["found"].append(d)
+    unpaired = [d for d in all_devs if d["mac"] not in paired_macs]
+    if unpaired:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            probed = list(ex.map(_bt_probe, unpaired))
+        for d in probed:
+            if d["nearby"]:                   # alles, was der Scan gerade sieht (auch ohne Namen); alte Cache-Eintraege nicht
+                snap["found"].append(d)
+        snap["found"].sort(key=lambda d: (d.get("unnamed", False), d["name"].lower()))
     return snap
 
 def _bt_prompt_dialog(parent, kind: str, text: str):
@@ -4269,7 +4302,8 @@ def _bt_prompt_dialog(parent, kind: str, text: str):
 def _bluetooth_content() -> Gtk.Box:
     root = vbox(4); safe_pad(root, 380)
     st = {"powered": False, "snap": None, "scan_timer": None, "tick": None,
-          "alive": True, "busy": set(), "mapped": False}
+          "alive": True, "busy": set(), "mapped": False,
+          "order": {}, "held": {}, "sig": None, "found_sw": None}
 
     root.pack_start(btitle("Bluetooth"), False, False, 0)
     root.pack_start(hub_sep(), False, False, 0)
@@ -4331,12 +4365,40 @@ def _bluetooth_content() -> Gtk.Box:
         ctx = pwr_b.get_style_context()
         (ctx.add_class if snap["powered"] else ctx.remove_class)("active")
         scan_b.set_sensitive(snap["powered"])
+        # Reihenfolge: nach dem ersten Auftauchen, nie umsortieren (sonst springen die Eintraege bei jedem Scan)
+        for d in snap["paired"] + snap["found"]:
+            st["order"].setdefault(d["mac"], len(st["order"]))
+        def _ord(d): return st["order"][d["mac"]]
+        paired = sorted(snap["paired"], key=_ord)
+        # Geraete, die nur kurz aus dem Scan fallen, bleiben noch ein paar Sekunden stehen (kein Flackern)
+        now = time.monotonic()
+        found_now = {d["mac"]: d for d in snap["found"]}
+        for mac, d in found_now.items():
+            st["held"][mac] = (d, now)
+        paired_macs = {d["mac"] for d in paired}
+        for mac, (d, ts) in list(st["held"].items()):
+            if now - ts > 20 or mac in paired_macs:
+                st["held"].pop(mac, None)
+            elif mac not in found_now:
+                found_now[mac] = d
+        found = sorted(found_now.values(), key=_ord)
+        named = [d for d in found if not d.get("unnamed", False)]
+        unknown = [d for d in found if d.get("unnamed", False)]
+        sig = (snap["powered"], session.scanning, tuple(sorted(st["busy"])),
+               tuple((d["mac"], d["name"], d.get("connected", False)) for d in paired),
+               tuple((d["mac"], d["name"]) for d in named + unknown))
+        if sig == st["sig"]:
+            return False                              # nichts geaendert: nicht neu aufbauen (Scrollposition bleibt)
+        st["sig"] = sig
+        old_sw = st["found_sw"]
+        old_v = old_sw.get_vadjustment().get_value() if old_sw is not None else 0.0
         for c in dev_box.get_children(): dev_box.remove(c)
+        st["found_sw"] = None
         if not snap["powered"]:
             dev_box.pack_start(bitem("Bluetooth disabled", dim=True), False, False, 0)
             dev_box.show_all(); return False
 
-        for d in snap["paired"]:
+        for d in paired:
             mac, conn = d["mac"], d.get("connected", False)
             row = hrow(sp=6); row.set_halign(Gtk.Align.CENTER)
             # Der Name SELBST ist der Connect/Disconnect-Schalter (leuchtet bei Verbindung).
@@ -4351,9 +4413,10 @@ def _bluetooth_content() -> Gtk.Box:
             row.pack_start(rm_b, False, False, 0)
             dev_box.pack_start(row, False, False, 0)
 
-        if snap["found"] or session.scanning:
+        if found or session.scanning:
             dev_box.pack_start(bsec("NEW DEVICES"), False, False, 0)
-        for d in snap["found"]:
+        found_sw, found_box = scroll_box(210)             # viele Geraete in der Naehe: Liste scrollt
+        def _add_found(d, dim):
             mac = d["mac"]
             pair_row = hrow(sp=6); pair_row.set_halign(Gtk.Align.CENTER)
             wii = _bt_is_wiimote(d["name"])
@@ -4364,15 +4427,28 @@ def _bluetooth_content() -> Gtk.Box:
                 pair_b.set_tooltip_text("A Wiimote can't be paired: it is trusted and connected instead. "
                                         "Hold 1 + 2 first. Needs ClassicBondedOnly=false in /etc/bluetooth/input.conf")
             pair_b.connect("clicked", lambda _b, m=mac, n=d["name"]: _pair(m, n))
-            pair_row.pack_start(bitem(d["name"]), False, False, 0)
+            pair_row.pack_start(bitem(d["name"], dim=dim), False, False, 0)
             pair_row.pack_start(pair_b, False, False, 0)
-            dev_box.pack_start(pair_row, False, False, 0)
-        if session.scanning and not snap["found"]:
+            found_box.pack_start(pair_row, False, False, 0)
+        for d in named:
+            _add_found(d, False)
+        if unknown:
+            found_box.pack_start(bsec("UNKNOWN"), False, False, 0)
+            for d in unknown:
+                _add_found(d, True)
+        if found:
+            dev_box.pack_start(found_sw, False, False, 0)
+            st["found_sw"] = found_sw
+        if session.scanning and not found:
             dev_box.pack_start(bitem("Searching…", dim=True), False, False, 0)
-        if snap["hidden"]:
-            dev_box.pack_start(bitem(f"+ {snap['hidden']} unnamed devices nearby (hidden)", dim=True),
-                               False, False, 0)
         dev_box.show_all()
+        if found and old_v > 0:                           # Scrollposition der Liste beibehalten (nicht nach oben springen)
+            adj = found_sw.get_vadjustment()
+            def _restore():
+                adj.set_value(min(old_v, max(0.0, adj.get_upper() - adj.get_page_size())))
+                return False
+            GLib.idle_add(_restore)
+            GLib.timeout_add(60, _restore)
         return False
 
     def _refresh():
@@ -4511,6 +4587,7 @@ def _bluetooth_content() -> Gtk.Box:
     root.connect("unmap", _on_unmap)
     root.connect("destroy", _on_destroy)
     _refresh()
+    root._render_for_test = _render          # nur fuer Tests
     return root
 
 def build_bluetooth(win: Gtk.Window):
@@ -19670,7 +19747,7 @@ PAD_CONF = PAD_DIR / "TrafkPad.conf"
 
 # MUSS zu cfg_defaults() in TrafkPad.c passen
 PAD_DEFAULTS = {
-    "enabled": "true", "start_active": "true", "wii_roll": "true", "wii_edge": "3", "wii_autoconnect": "true",
+    "enabled": "true", "start_active": "true", "wii_roll": "true", "wii_rumble": "true", "wii_edge": "3", "wii_autoconnect": "true",
     "toggle_combo": "L1+R1+SELECT+START", "toggle_hold_ms": "1000",
     "left_stick": "wasd", "swap_ab": "false", "scroll_invert": "false",
     "swap_xy": "false", "swap_dpad": "false", "shift_btn": "R3", "mouse_stick": "right", "mouse_speed": "900", "mouse_curve": "1.8", "mouse_deadzone": "0.12",
@@ -19679,7 +19756,7 @@ PAD_DEFAULTS = {
     "wii_pointer": "true", "wii_smooth": "3", "wii_flip_x": "true", "wii_flip_y": "false",
     "wii_nunchuk_flip_y": "true", "wii_area": "all", "wii_rect": "0 0 1 1",
     "layout": "default", "wii_mons": "",
-    "wii_mode": "abs", "wii_alt_mode": "rel", "wii_rel_scale": "2500",
+    "wii_mode": "abs", "wii_rel_scale": "2500",
     "wii_toggle_combo": "START+SELECT", "wii_mode_combo": "A+B", "wii_mode_hold_ms": "600", "wii_cur": "",
 }
 PAD_COMBOS = (
@@ -19955,7 +20032,20 @@ WII_COMBO_INPUTS = [("L2", "A"), ("R2", "B"), ("A", "1"), ("B", "2"), ("START", 
 PAD_MAP_PAD = ["A", "B", "X", "Y", "L1", "R1", "L2", "R2", "SELECT", "START", "L3", "R3",
                "DU", "DD", "DL", "DR", "SLU", "SLD", "SLL", "SLR", "E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8"]
 PAD_MAP_WII = ["L2", "R2", "A", "B", "START", "SELECT", "DU", "DD", "DL", "DR", "L1", "R1", "SLU", "SLD", "SLL", "SLR"]
-PAD_PROTO_NEEDED = 6
+PAD_PROTO_NEEDED = 7
+# Gamepad-Modus der Wiimote: Ausgaben des virtuellen Gamepads (Name im Layout, Beschriftung, Gruppe fuer das Menue)
+PAD_GP_OUTPUTS = [
+    ("Buttons", [("a", "A"), ("b", "B"), ("x", "X"), ("y", "Y"), ("lb", "LB"), ("rb", "RB"), ("lt", "LT (trigger)"), ("rt", "RT (trigger)"),
+                 ("back", "Back"), ("start", "Start"), ("guide", "Guide"), ("l3", "L3 (stick click)"), ("r3", "R3 (stick click)")]),
+    ("D-pad", [("up", "D-pad ↑"), ("down", "D-pad ↓"), ("left", "D-pad ←"), ("right", "D-pad →")]),
+    ("Left stick", [("ls_up", "Left stick ↑"), ("ls_down", "Left stick ↓"), ("ls_left", "Left stick ←"), ("ls_right", "Left stick →")]),
+    ("Right stick", [("rs_up", "Right stick ↑"), ("rs_down", "Right stick ↓"), ("rs_left", "Right stick ←"), ("rs_right", "Right stick →")]),
+]
+PAD_GP_LABEL = {"none": "—"}
+for _g, _items in PAD_GP_OUTPUTS:
+    PAD_GP_LABEL.update(dict(_items))
+PAD_MAP_WII_GP = {"side": ["A", "B", "START", "SELECT", "L2", "R2", "DU", "DD", "DL", "DR"],
+                  "nun": ["L2", "R2", "R1", "L1", "A", "B", "START", "SELECT", "DU", "DD", "DL", "DR"]}
 # Evdev-Tastencodes (= GDK hardware_keycode - 8) -> Namen, wie TrafkPad sie kennt (KEY_<NAME>)
 PAD_EVDEV_KEYS = {1: "esc", 2: "1", 3: "2", 4: "3", 5: "4", 6: "5", 7: "6", 8: "7", 9: "8", 10: "9", 11: "0", 12: "minus", 13: "equal", 14: "backspace", 15: "tab", 16: "q", 17: "w", 18: "e", 19: "r", 20: "t", 21: "y", 22: "u", 23: "i", 24: "o", 25: "p", 26: "leftbrace", 27: "rightbrace", 28: "enter", 29: "leftctrl", 30: "a", 31: "s", 32: "d", 33: "f", 34: "g", 35: "h", 36: "j", 37: "k", 38: "l", 39: "semicolon", 40: "apostrophe", 41: "grave", 42: "leftshift", 43: "backslash", 44: "z", 45: "x", 46: "c", 47: "v", 48: "b", 49: "n", 50: "m", 51: "comma", 52: "dot", 53: "slash", 54: "rightshift", 55: "kpasterisk", 56: "leftalt", 57: "space", 58: "capslock", 59: "f1", 60: "f2", 61: "f3", 62: "f4", 63: "f5", 64: "f6", 65: "f7", 66: "f8", 67: "f9", 68: "f10", 69: "numlock", 70: "scrolllock", 71: "kp7", 72: "kp8", 73: "kp9", 74: "kpminus", 75: "kp4", 76: "kp5", 77: "kp6", 78: "kpplus", 79: "kp1", 80: "kp2", 81: "kp3", 82: "kp0", 83: "kpdot", 85: "zenkakuhankaku", 86: "102nd", 87: "f11", 88: "f12", 89: "ro", 90: "katakana", 91: "hiragana", 92: "henkan", 93: "katakanahiragana", 94: "muhenkan", 95: "kpjpcomma", 96: "kpenter", 97: "rightctrl", 98: "kpslash", 99: "sysrq", 100: "rightalt", 101: "linefeed", 102: "home", 103: "up", 104: "pageup", 105: "left", 106: "right", 107: "end", 108: "down", 109: "pagedown", 110: "insert", 111: "delete", 112: "macro", 113: "mute", 114: "volumedown", 115: "volumeup", 116: "power", 117: "kpequal", 118: "kpplusminus", 119: "pause", 120: "scale", 121: "kpcomma", 122: "hangeul", 123: "hanja", 124: "yen", 125: "leftmeta", 126: "rightmeta", 127: "compose", 163: "nextsong", 164: "playpause", 165: "previoussong", 166: "stopcd", 172: "homepage", 173: "refresh", 174: "exit", 183: "f13", 184: "f14", 185: "f15", 186: "f16", 187: "f17", 188: "f18", 189: "f19", 190: "f20", 191: "f21", 192: "f22", 193: "f23", 194: "f24", 224: "brightnessdown", 225: "brightnessup"}
 _PAD_MOD_CODES = {29: "ctrl", 97: "ctrl", 42: "shift", 54: "shift", 56: "alt", 100: "alt", 125: "super", 126: "super"}
@@ -20308,15 +20398,18 @@ def _pad_extras_parse(txt: str) -> dict:
 
 def _pad_status_parse(txt: str) -> dict:
     """status-Zeile des Daemons -> {"on": bool, "pads", "gpads", "wiis", "proto"}; leer = Daemon laeuft nicht."""
-    out = {"on": False, "pads": 0, "gpads": 0, "wiis": 0, "ebtn": 0, "proto": -1}
+    out = {"on": False, "pads": 0, "gpads": 0, "wiis": 0, "ebtn": 0, "proto": -1, "mode": "off"}
     if not txt or txt.startswith("error"):
         return out
     parts = txt.split()
     out["on"] = parts[0].lower() == "on"
+    out["mode"] = "keyboard" if out["on"] else "off"
     out["proto"] = 0
     for p in parts[1:]:
         if "=" in p:
             k, v = p.split("=", 1)
+            if k == "mode" and v in ("keyboard", "gamepad", "off"):
+                out["mode"] = v
             if k in ("pads", "gpads", "wiis", "ebtn", "proto"):
                 try:
                     out[k] = int(v)
@@ -20367,6 +20460,21 @@ def _pad_subtabs_dyn(win: Gtk.Window, items: list) -> tuple:
     set_visible({})
     return outer, set_visible
 
+def _pad_nintendo_button(cfg: dict, group: list):
+    """Schalter "Nintendo layout" (A/B und X/Y tauschen). Gibt es in Feel und Mapping - alle Kopien einer Gruppe bleiben im Gleichklang."""
+    b = btn("Nintendo layout", active=(cfg["swap_ab"] == "true" and cfg["swap_xy"] == "true"),
+            tip="Swaps A/B and X/Y for Nintendo-style pads (A = right button)")
+    group.append(b)
+    def _clicked(_b):
+        on = not (cfg["swap_ab"] == "true" and cfg["swap_xy"] == "true")
+        cfg["swap_ab"] = cfg["swap_xy"] = "true" if on else "false"
+        for x in group:
+            ctx = x.get_style_context()
+            ctx.add_class("active") if on else ctx.remove_class("active")
+        _pad_cfg_save_soon(cfg)
+    b.connect("clicked", _clicked)
+    return b
+
 def _build_pad_mapping_tab(win: Gtk.Window, cfg: dict, dev: dict, on_dev) -> Gtk.Box:
     root = vbox(6); pad(root, h=4, v=10)
     st = {"layout": cfg.get("layout", "default") or "default", "eff": {}, "over": {},
@@ -20395,6 +20503,7 @@ def _build_pad_mapping_tab(win: Gtk.Window, cfg: dict, dev: dict, on_dev) -> Gtk
         st["over"] = _pad_layout_read(st["layout"])
         _rebuild_stickmodes()
         _refresh_buttons()
+        _gp_refresh()
         return False
 
     def _reload_daemon():
@@ -20477,6 +20586,101 @@ def _build_pad_mapping_tab(win: Gtk.Window, cfg: dict, dev: dict, on_dev) -> Gtk
         if d == "pad":
             page.pack_start(tab_sep(), False, False, 2)
             page.pack_start(stick_holder, False, False, 0)
+            page.pack_start(tab_sep(), False, False, 2)
+            page.pack_start(hrow(_pad_nintendo_button(cfg, dev.setdefault("nin", []))), False, False, 0)
+        return page
+
+    # ── Wii im Gamepad-Modus: zwei Standardbelegungen (seitlich ohne Nunchuk / mit Nunchuk) ──
+    gp = {"nun": "side", "lay": "base", "rows": {}}
+    def _gp_key(n):
+        return f"{'gnun' if gp['nun'] == 'nun' else 'gside'}.{gp['lay']}.{n}"
+    def _gp_label(n):
+        lab = WII_LABEL.get(n, n)
+        if gp["nun"] == "side" and n in ("DU", "DD", "DL", "DR"):
+            lab += "  (held sideways)"
+        return lab
+    def _gp_refresh():
+        want = PAD_MAP_WII_GP[gp["nun"]]
+        for n, (b, r, l) in gp["rows"].items():
+            b.set_visible(n in want)
+            l.set_text(_gp_label(n))
+            k = _gp_key(n)
+            v = st["eff"].get(k)
+            r.set_text((PAD_GP_LABEL.get(v, v) if v else "?") + ("  ✎" if k in st["over"] else ""))
+    def _gp_set(n, v):
+        over = _pad_layout_read(st["layout"])
+        if v == "__default__":
+            over.pop(_gp_key(n), None)
+        else:
+            over[_gp_key(n)] = v
+        _pad_layout_write(st["layout"], over)
+        _reload_daemon()
+    def _gp_menu(b, n):
+        m = Gtk.Menu()
+        it = Gtk.MenuItem(label="Default"); it.connect("activate", lambda _w: _gp_set(n, "__default__")); m.append(it)
+        it = Gtk.MenuItem(label="None");    it.connect("activate", lambda _w: _gp_set(n, "none")); m.append(it)
+        m.append(Gtk.SeparatorMenuItem())
+        for grp, items in PAD_GP_OUTPUTS:
+            sub = Gtk.Menu()
+            for val, text in items:
+                si = Gtk.MenuItem(label=text); si.connect("activate", lambda _w, v=val: _gp_set(n, v)); sub.append(si)
+            gi = Gtk.MenuItem(label=grp); gi.set_submenu(sub); m.append(gi)
+        m.show_all()
+        m.popup_at_widget(b, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+    def _gp_page():
+        page = vbox(6)
+        def _seg(items, key):
+            row = hbox(4); row.set_halign(Gtk.Align.CENTER)
+            bs: dict = {}
+            def _set(v):
+                gp[key] = v
+                for x, b in bs.items():
+                    c = b.get_style_context()
+                    c.add_class("active") if x == v else c.remove_class("active")
+                _gp_refresh()
+            for v, text, tip in items:
+                b = btn(text, active=(v == gp[key]), tip=tip)
+                b.connect("clicked", lambda _b, x=v: _set(x))
+                bs[v] = b
+                row.pack_start(b, False, False, 0)
+            return row
+        page.pack_start(_seg((("side", "Sideways", "Wiimote held sideways without Nunchuk (1 / 2 on the right)"),
+                              ("nun", "With Nunchuk", "Wiimote + Nunchuk (stick = left stick, pointer = right stick)")), "nun"), False, False, 0)
+        page.pack_start(_seg((("base", "Base", ""), ("home", "Home layer", "Hold Home (a short tap = Guide button)")), "lay"), False, False, 0)
+        page.pack_start(tab_sep(), False, False, 2)
+        sw, lst = scroll_box(240)
+        sw.set_min_content_height(190)
+        sw.set_max_content_height(190)
+        sw.set_propagate_natural_height(False)
+        for n in ("L2", "R2", "R1", "L1", "A", "B", "START", "SELECT", "DU", "DD", "DL", "DR"):
+            b = Gtk.Button()
+            b.get_style_context().add_class("bubble")
+            b.set_can_focus(False)
+            h = hbox(8)
+            l = Gtk.Label(label=WII_LABEL.get(n, n)); l.set_halign(Gtk.Align.START)
+            r = Gtk.Label(label="?"); r.set_halign(Gtk.Align.END); r.set_opacity(0.85)
+            h.pack_start(l, True, True, 0)
+            h.pack_start(r, False, False, 0)
+            b.add(h)
+            b.connect("clicked", lambda _b, nn=n: _gp_menu(_b, nn))
+            gp["rows"][n] = (b, r, l)
+            lst.pack_start(b, False, False, 0)
+        page.pack_start(sw, False, False, 0)
+        page.pack_start(tab_sep(), False, False, 2)
+        ds = btn("D-pad as left stick", active=(cfg.get("gp_dpad_stick", "false") == "true"),
+                 tip="Sideways layout: the (rotated) D-pad moves the left stick instead of the D-pad. Only changes the defaults - your own changes stay.")
+        def _ds(_b):
+            on = cfg.get("gp_dpad_stick", "false") != "true"
+            cfg["gp_dpad_stick"] = "true" if on else "false"
+            c = ds.get_style_context()
+            c.add_class("active") if on else c.remove_class("active")
+            _pad_cfg_save_soon(cfg)
+            GLib.timeout_add(900, lambda: (_reload_daemon(), False)[1])
+        ds.connect("clicked", _ds)
+        page.pack_start(hrow(ds), False, False, 0)
+        page.show_all()
+        for n, (b, r, l) in gp["rows"].items():
+            b.set_no_show_all(True)
         return page
 
     # ── Layouts ──
@@ -20538,9 +20742,9 @@ def _build_pad_mapping_tab(win: Gtk.Window, cfg: dict, dev: dict, on_dev) -> Gtk
         return True
     add_timer(90, _poll_pressed)
 
-    tabs, set_vis = _pad_subtabs_dyn(win, [("Normal", _dev_page("pad")), ("Wii", _dev_page("wii")), ("Layouts", p_lay)])
+    tabs, set_vis = _pad_subtabs_dyn(win, [("Normal", _dev_page("pad")), ("Wii", _dev_page("wii")), ("Wii Gamepad", _gp_page()), ("Layouts", p_lay)])
     def _dev_changed():
-        set_vis({"Normal": dev["g"] > 0, "Wii": dev["w"] > 0})
+        set_vis({"Normal": dev["g"] > 0, "Wii": dev["w"] > 0, "Wii Gamepad": dev["w"] > 0})
         for k in range(1, 9):                                 # Zusatztasten: nur so viele, wie das Pad hat
             b, r, l = rows[("pad", f"E{k}")]
             b.set_visible(k <= dev.get("e", 0))
@@ -20579,11 +20783,11 @@ def _build_pad_combos_tab(win: Gtk.Window, cfg: dict, dev: dict, on_dev, fslider
         box.pack_start(row, False, False, 0)
         return box
     gp = vbox(8)
-    gp.pack_start(_field("Gamepad: mode ON / OFF", "toggle_combo", "pad", PAD_COMBO_INPUTS), False, False, 0)
-    gp.pack_start(fslider_fn("Hold time", 500, 3000, 100, "toggle_hold_ms", "%d", "Hold time for the ON / OFF combo", " ms"), False, False, 0)
+    gp.pack_start(_field("Gamepad: switch mode", "toggle_combo", "pad", PAD_COMBO_INPUTS), False, False, 0)
+    gp.pack_start(fslider_fn("Hold time", 500, 3000, 100, "toggle_hold_ms", "%d", "Hold time for the mode combo (Keyboard → Controller → Off → Keyboard …)", " ms"), False, False, 0)
     wp = vbox(8)
-    wp.pack_start(_field("Wiimote: mode ON / OFF", "wii_toggle_combo", "wii", WII_COMBO_INPUTS), False, False, 0)
-    wp.pack_start(_field("Wiimote: pointer mode", "wii_mode_combo", "wii", WII_COMBO_INPUTS, clearable=True), False, False, 0)
+    wp.pack_start(_field("Wiimote: switch mode", "wii_toggle_combo", "wii", WII_COMBO_INPUTS), False, False, 0)
+    wp.pack_start(_field("Wiimote: cycle pointer mode", "wii_mode_combo", "wii", WII_COMBO_INPUTS, clearable=True), False, False, 0)
     wp.pack_start(fslider_fn("Hold time", 200, 2000, 100, "wii_mode_hold_ms", "%d", "Hold time for the pointer mode combo", " ms"), False, False, 0)
     root.pack_start(gp, False, False, 0)
     root.pack_start(tab_sep(), False, False, 2)
@@ -20669,17 +20873,14 @@ def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Win
             ctx = b.get_style_context()
             ctx.add_class("active") if n == mode else ctx.remove_class("active")
     def _set_mode(m):
-        _pad_ctl("on" if m == "keyboard" else "off")
+        _pad_ctl({"keyboard": "mode keyboard", "controller": "mode gamepad"}.get(m, "mode off"))
         GLib.timeout_add(250, lambda: (_refresh_status(), False)[1])
     mrow = hbox(4); mrow.set_halign(Gtk.Align.CENTER)
-    for m, text, tip in (("controller", "Controller", "Gamepad emulation (Wiimote etc. as a standard gamepad) - not built yet"),
+    for m, text, tip in (("controller", "Controller", "Wiimote + Nunchuk show up as a standard gamepad (real gamepads go straight to the games)"),
                          ("keyboard", "Keyboard", "Pads act as keyboard and mouse"),
                          ("off", "Off", "TrafkPad ignores all pads")):
         b = btn(text, tip=tip)
-        if m == "controller":
-            b.set_sensitive(False)
-        else:
-            b.connect("clicked", lambda _b, x=m: _set_mode(x))
+        b.connect("clicked", lambda _b, x=m: _set_mode(x))
         mode_btns[m] = b
         mrow.pack_start(b, False, False, 0)
     p_stat.pack_start(_pad_title("Mode"), False, False, 0)
@@ -20708,15 +20909,6 @@ def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Win
     choice_row("left_stick", (("wasd", "W A S D", "Left stick sends W A S D (same as the launcher)"),
                               ("arrows", "Arrows", "Left stick sends arrow keys - safer in text fields")),
                "Left stick", f_stk)
-    nintendo_btn = btn("Nintendo layout", active=(cfg["swap_ab"] == "true" and cfg["swap_xy"] == "true"),
-                       tip="Swaps A/B and X/Y for Nintendo-style pads (A = right button)")
-    def _nintendo(_b):
-        on = not (cfg["swap_ab"] == "true" and cfg["swap_xy"] == "true")
-        cfg["swap_ab"] = cfg["swap_xy"] = "true" if on else "false"
-        ctx = nintendo_btn.get_style_context()
-        ctx.add_class("active") if on else ctx.remove_class("active")
-        _pad_cfg_save_soon(cfg)
-    nintendo_btn.connect("clicked", _nintendo)
     swapdp_btn = toggle("Swap D-pad / stick keys",
                         "D-pad and left stick trade roles (also on the Home layer)", "swap_dpad")
     mouseL_btn = btn("Mouse on left stick", active=(cfg["mouse_stick"] == "left"),
@@ -20733,7 +20925,6 @@ def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Win
                "Shift button (Home layer)", f_stk)
     f_stk.pack_start(tab_sep(), False, False, 2)
     f_stk.pack_start(hrow(swapdp_btn, mouseL_btn), False, False, 0)
-    f_stk.pack_start(hrow(nintendo_btn), False, False, 0)
     t_feel = _pad_subtabs(win, [("Pointer", f_ptr), ("Sticks", f_stk)])
 
     # ═════════════ Wiimote: Pointer | Calibrate ═════════════
@@ -20759,10 +20950,6 @@ def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Win
                 ("rel", "Relative", "Pointer moves like a mouse (games that capture the mouse)"),
                 ("joy", "Joystick", "Distance from the screen center = speed (shooters)")),
                "Pointer mode", w_ptr)
-    choice_row("wii_alt_mode",
-               (("rel", "Relative", "Mouse-like motion"),
-                ("joy", "Joystick", "Distance from the center = speed")),
-               "Game mode", w_ptr)
     w_ptr.pack_start(fslider("Relative speed", 500, 6000, 100, "wii_rel_scale", "%d", "Relative mode: pixels per full screen width"), False, False, 0)
     w_ptr.pack_start(fslider("Edge reach", 0, 10, 1, "wii_edge", "%d", "The outer % of the sensor view count as the screen edge (so you can reach the corners)", " %"), False, False, 0)
     mode_lbl = Gtk.Label()
@@ -20773,7 +20960,7 @@ def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Win
         if r.startswith("error unknown"):
             r = "TrafkPad is an old build - rebuild it and restart it"
         mode_lbl.set_text(r or "TrafkPad is not running")
-    w_ptr.pack_start(hrow(btn("Switch mode now", _mode_switch, tip="Toggle between normal and game mode (same as the mode combo)")), False, False, 0)
+    w_ptr.pack_start(hrow(btn("Switch mode now", _mode_switch, tip="Cycle the pointer mode: Absolute → Relative → Joystick (same as the pointer mode combo)")), False, False, 0)
     w_ptr.pack_start(mode_lbl, False, False, 0)
     w_ptr.pack_start(tab_sep(), False, False, 2)
     w_ptr.pack_start(hrow(
@@ -20781,6 +20968,7 @@ def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Win
         toggle("Flip Y", "Mirror the pointer up/down", "wii_flip_y"),
         toggle("Flip Nunchuk Y", "Nunchuk stick up/down reversed", "wii_nunchuk_flip_y")), False, False, 0)
     w_ptr.pack_start(hrow(toggle("Rotation compensation", "Tilting the Wiimote sideways does not rotate the pointer movement (uses the two IR dots)", "wii_roll")), False, False, 0)
+    w_ptr.pack_start(hrow(toggle("Wiimote rumble", "Short vibration of the Wiimote when the mode switches (needs Rumble on the State tab). Runs in a separate helper process so a stuck Wiimote can't block TrafkPad", "wii_rumble")), False, False, 0)
 
     cal_lbl = Gtk.Label()
     cal_lbl.get_style_context().add_class("caption")
@@ -20863,7 +21051,7 @@ def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Win
             target = "main"
         if outer.get_visible_child_name() != target:
             outer.set_visible_child_name(target)
-        _show_mode("keyboard" if s["on"] else "off")
+        _show_mode({"keyboard": "keyboard", "gamepad": "controller"}.get(s["mode"], "off"))
         tab_btns["wii"].set_visible(dev["w"] > 0)
         for n in ("pad", "map", "combos", "feel"):
             tab_btns[n].set_visible(True)

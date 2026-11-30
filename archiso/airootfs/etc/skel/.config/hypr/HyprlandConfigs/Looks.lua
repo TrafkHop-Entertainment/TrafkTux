@@ -246,7 +246,7 @@ hl.config({
 
             only_on_monitor_change = false,
             fade_opacity = 0.65,
-            slide_height = -5,
+            slide_height = 6.5,
         },
     },
 })

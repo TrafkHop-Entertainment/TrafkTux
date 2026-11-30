@@ -36,6 +36,11 @@
 #      dass sich an denen eh nichts geaendert hat und man nur schnell
 #      die restlichen Configs nachziehen will. Kombinierbar mit --full.
 #
+# Zusaetzlich wird das lokale Optional-Repo (Pamac-Store-Eintraege)
+# synchronisiert: airootfs/opt/TrafkTuxOptional -> /opt/TrafkTuxOptional.
+# Fehlt [TrafkTuxOptional] in /etc/pacman.conf, wird es samt
+# IgnorePkg/IgnoreGroup eingetragen (mit Backup).
+#
 # Die harte Blacklist (Passwoerter, SSH-Host-Keys, sudoers, Calamares,
 # ...) bleibt in JEDEM Fall tabu, egal welcher Modus - auch wenn diese
 # Pfade beim aktuellen Scope eh nicht vorkommen sollten, sie bleiben
@@ -285,6 +290,114 @@ if [[ $DRY_RUN -eq 0 ]]; then
     fi
 fi
 
+# Lokales Optional-Repo: laeuft hier als normaler Benutzer, System-Schritte per sudo
+SYSROOT=""
+OPT_SUDO=(sudo)
+
+# ---------------------------------------------------------------------
+# Lokales Optional-Repo (Pamac-Store): opt/TrafkTuxOptional -> /opt/TrafkTuxOptional
+# ---------------------------------------------------------------------
+# Das Repo (winzige Metapakete + Datenbank) baut ISO.sh nach
+# airootfs/opt/TrafkTuxOptional. Es wird als Ganzes ersetzt (ohne Backup, es ist
+# abgeleitet). Danach:
+#   - /etc/pacman.conf bekommt [TrafkTuxOptional] sowie IgnorePkg/IgnoreGroup,
+#     falls sie fehlen (mit Backup; bei Parse-Fehler wird zurueckgerollt)
+#   - die Sync-Datenbank NUR dieses Repos wird aktualisiert. Absichtlich kein
+#     "pacman -Sy": das wuerde auch core/extra aktualisieren (Teil-Upgrade).
+OPTIONAL_REPO_NAME="TrafkTuxOptional"
+OPTIONAL_REPO_REL="opt/TrafkTuxOptional"
+
+sync_optional_repo() {
+    local backup_base="$1"
+    local name="${OPTIONAL_REPO_NAME}"
+    local src="${AIROOTFS_DIR}/${OPTIONAL_REPO_REL}"
+    local dst="${SYSROOT}/${OPTIONAL_REPO_REL}"
+    local conf="${SYSROOT}/etc/pacman.conf"
+    local sync_dir="${SYSROOT}/var/lib/pacman/sync"
+    local tmp old db_real
+    local need_repo=0 need_pkg=0 need_grp=0
+
+    if [[ ! -d "${src}" ]]; then
+        echo "Optional-Repo: ${OPTIONAL_REPO_REL} gibt es im Repo nicht, uebersprungen."
+        return 0
+    fi
+    if [[ ! -e "${src}/${name}.db" && ! -e "${src}/${name}.db.tar.gz" ]]; then
+        echo "Optional-Repo: keine Datenbank (${name}.db) in ${OPTIONAL_REPO_REL}, uebersprungen."
+        return 0
+    fi
+
+    if (( DRY_RUN )); then
+        echo "WUERDE SYNCHRONISIEREN: ${OPTIONAL_REPO_REL} -> /${OPTIONAL_REPO_REL}"
+        if [[ -f "${conf}" ]] && ! grep -qE "^\[${name}\]" "${conf}"; then
+            echo "WUERDE EINTRAGEN: [${name}] in /etc/pacman.conf"
+        fi
+        return 0
+    fi
+
+    tmp="${dst}.new.$$"
+    old="${dst}.old.$$"
+    "${OPT_SUDO[@]}" rm -rf "${tmp}"
+    "${OPT_SUDO[@]}" mkdir -p "$(dirname "${dst}")"
+    "${OPT_SUDO[@]}" cp -a "${src}" "${tmp}"
+    "${OPT_SUDO[@]}" chown -R root:root "${tmp}"
+    "${OPT_SUDO[@]}" find "${tmp}" -type d -exec chmod 755 {} +
+    "${OPT_SUDO[@]}" find "${tmp}" -type f -exec chmod 644 {} +
+    if [[ -e "${dst}" ]]; then
+        "${OPT_SUDO[@]}" mv "${dst}" "${old}"
+    fi
+    "${OPT_SUDO[@]}" mv "${tmp}" "${dst}"
+    "${OPT_SUDO[@]}" rm -rf "${old}"
+    echo "Optional-Repo synchronisiert: /${OPTIONAL_REPO_REL}"
+
+    if [[ ! -f "${conf}" ]]; then
+        echo "WARNUNG: ${conf} nicht gefunden, Repo wurde nicht eingetragen."
+        return 0
+    fi
+
+    grep -qE "^\[${name}\]" "${conf}" || need_repo=1
+    grep -qE '^IgnorePkg[[:space:]]*=.*TrafkTuxOptional-\*' "${conf}" || need_pkg=1
+    grep -qE '^IgnoreGroup[[:space:]]*=.*TrafkTuxNoAutoUpdate' "${conf}" || need_grp=1
+
+    if (( need_repo || need_pkg || need_grp )); then
+        if ! grep -qE '^\[options\]' "${conf}"; then
+            echo "WARNUNG: kein [options]-Abschnitt in ${conf}, pacman.conf bleibt unveraendert."
+            return 0
+        fi
+        "${OPT_SUDO[@]}" mkdir -p "${backup_base}/etc"
+        "${OPT_SUDO[@]}" cp -a "${conf}" "${backup_base}/etc/pacman.conf"
+        # Ohne die Ignore-Regeln wuerde jedes Update die Metapakete neu installieren
+        # und damit TrafkTuxUpdate-* ungewollt erneut ausloesen.
+        if (( need_pkg )); then
+            "${OPT_SUDO[@]}" sed -i '/^\[options\]/a IgnorePkg   = TrafkTuxOptional-* TrafkTuxUpdate-*' "${conf}"
+        fi
+        if (( need_grp )); then
+            "${OPT_SUDO[@]}" sed -i '/^\[options\]/a IgnoreGroup = TrafkTuxNoAutoUpdate' "${conf}"
+        fi
+        if (( need_repo )); then
+            printf '\n# Lokales Repo mit den Optional-Metapaketen (Pamac-Store), liegt dauerhaft in /opt.\n[%s]\nSigLevel = Optional TrustAll\nServer = file:///%s\n' \
+                "${name}" "${OPTIONAL_REPO_REL}" | "${OPT_SUDO[@]}" tee -a "${conf}" >/dev/null
+        fi
+        if command -v pacman-conf >/dev/null 2>&1 && ! pacman-conf --config "${conf}" >/dev/null 2>&1; then
+            echo "WARNUNG: pacman.conf ist nach der Aenderung nicht mehr lesbar, stelle die alte Version wieder her."
+            "${OPT_SUDO[@]}" cp -a "${backup_base}/etc/pacman.conf" "${conf}"
+            return 0
+        fi
+        echo "pacman.conf angepasst (Backup: ${backup_base}/etc/pacman.conf)"
+    fi
+
+    # Sync-Datenbank nur dieses Repos aktualisieren (Pamac/pacman lesen sie von dort)
+    if grep -qE "^\[${name}\]" "${conf}"; then
+        "${OPT_SUDO[@]}" mkdir -p "${sync_dir}"
+        db_real="$(readlink -f "${dst}/${name}.db" 2>/dev/null || true)"
+        [[ -f "${db_real}" ]] || db_real="${dst}/${name}.db.tar.gz"
+        if [[ -f "${db_real}" ]]; then
+            "${OPT_SUDO[@]}" install -m644 "${db_real}" "${sync_dir}/${name}.db"
+            echo "Sync-Datenbank von ${name} aktualisiert (Pamac neu starten, dann sind die Eintraege da)."
+        fi
+    fi
+    return 0
+}
+
 COPIED=0
 SKIPPED_BLACKLIST=0
 SKIPPED_SENSITIVE=0
@@ -419,6 +532,9 @@ for rel_file in "${SYSTEM_CONFIG_FILES[@]}"; do
         process_file "$SRC_FILE"
     fi
 done
+
+echo ""
+sync_optional_repo "$BACKUP_DIR"
 
 echo ""
 echo "Systemupdate abgeschlossen!"

@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # HyprpmSync.sh   (Ziel: /usr/local/lib/trafktux/HyprpmSync.sh, Modus 0755)
 #
-# Baut die Hyprland-Plugins aus /usr/share/TrafkTux/HyprpmPlugins.conf gegen die
+# Baut die Hyprland-Plugins aus /usr/share/trafktux/HyprpmPlugins.conf gegen die
 # LAUFENDE Hyprland-Version neu auf. Was nicht baut oder sich nicht aktivieren
 # laesst, wird entfernt (hyprpm remove, nicht nur deaktiviert). Was geht, bleibt.
 #
 # Ablauf:
 #   1) hyprpm update            baut alle registrierten Repos neu
-#   2) Repos, die dabei scheitern, werden entfernt
+#   2) Repos, die dabei scheitern, werden entfernt und das Update wiederholt,
+#                               bis es durchlaeuft (sonst laedt Hyprland nach
+#                               einer ABI-Aenderung gar keine Plugins)
 #   3) hyprpm add               fuer alle Repos der Liste (holt auch frueher
 #                               entfernte Repos zurueck, sobald sie wieder bauen)
 #   4) hyprpm enable            jedes Plugin; scheitert eines, fliegt das Repo raus
@@ -35,14 +37,17 @@
 # Das Skript ruft immer das ECHTE hyprpm auf (/usr/bin/hyprpm), nie den Wrapper
 # /usr/local/bin/hyprpm, der "hyprpm update" auf dieses Skript umleitet.
 #
-# Voraussetzung: sudo fuer die hyprpm-Header-Installation geht ohne Passwort
-# (so wie bei der ISO).
+# sudo: hyprpm fragt bei jedem Befehl nach dem Passwort und verwirft das Ticket
+# danach (sudo -k). Das Skript schaltet dafuer einen sudo-Stellvertreter vor
+# (siehe ensure_sudo), sodass im Terminal EINE Eingabe pro Lauf reicht. Ohne Terminal (Autostart) braucht es
+# ein bereits gueltiges Ticket oder sudo ohne Passwort, sonst passiert nichts
+# (es wird nie etwas entfernt, wenn der Grund unklar ist).
 #
 # Log: ~/.local/state/TrafkTux/HyprpmSync.log
 
 set -uo pipefail
 
-CONF="${TRAFKTUX_HYPRPM_CONF:-/usr/share/TrafkTux/HyprpmPlugins.conf}"
+CONF="${TRAFKTUX_HYPRPM_CONF:-/usr/share/trafktux/HyprpmPlugins.conf}"
 STATE_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/TrafkTux"
 LOG_FILE="${STATE_DIR}/HyprpmSync.log"
 STAMP_FILE="${STATE_DIR}/HyprpmSync.hyprland"   # Hyprland-Version des letzten Laufs
@@ -61,6 +66,9 @@ HYPRPM_BIN="${TRAFKTUX_HYPRPM_REAL:-/usr/bin/hyprpm}"
 REPO_URLS=()
 declare -A REPO_PLUGINS=()
 declare -A REMOVED=()
+declare -A UNCLEAR=()    # Repos, die aus unklarem Grund nicht installiert sind
+declare -A ADD_OUT=()    # Ausgabe von "hyprpm add" je Repo
+LIST_OUT=""
 KEPT=()
 HP_RC=0
 HP_OUT=""
@@ -76,17 +84,90 @@ notify() {
     return 0
 }
 
-# hyprpm mit automatischem "ja" auf Rueckfragen. Ergebnis in HP_RC / HP_OUT,
-# die (von Farbcodes befreite) Ausgabe landet auch im Log.
+# hyprpm-Aufrufe: die Ausgabe von hyprpm wird LIVE im Terminal gezeigt (und
+# zusaetzlich ohne Farbcodes ins Log geschrieben). Ergebnis in HP_RC / HP_OUT.
+#   hp       normaler Aufruf (stdin bleibt das Terminal, Rueckfragen sind sichtbar)
+#   hp_yes   beantwortet Rueckfragen automatisch mit "ja" (nur fuer add/remove;
+#            NICHT fuer update/enable, damit stdin nie fremd belegt wird)
+hp_collect() {
+    HP_OUT="$(sed -e 's/\x1b\[[0-9;?]*[a-zA-Z]//g' -e 's/\r/\n/g' "$1")"
+    rm -f "$1"
+    printf '%s\n' "${HP_OUT}" >>"${LOG_FILE}"
+}
+
 hp() {
     local out
     out="$(mktemp)"
-    yes 2>/dev/null | "${HYPRPM_BIN}" "$@" >"${out}" 2>&1
-    HP_RC="${PIPESTATUS[1]}"
-    HP_OUT="$(sed -e 's/\x1b\[[0-9;?]*[a-zA-Z]//g' -e 's/\r/\n/g' "${out}")"
-    rm -f "${out}"
-    printf '%s\n' "${HP_OUT}" >>"${LOG_FILE}"
+    "${HYPRPM_BIN}" "$@" 2>&1 | tee "${out}"
+    HP_RC="${PIPESTATUS[0]}"
+    hp_collect "${out}"
     return 0
+}
+
+hp_yes() {
+    local out
+    out="$(mktemp)"
+    yes 2>/dev/null | "${HYPRPM_BIN}" "$@" 2>&1 | tee "${out}"
+    HP_RC="${PIPESTATUS[1]}"
+    hp_collect "${out}"
+    return 0
+}
+
+# hyprpm ruft intern sudo auf (Header installieren, Cache beschreiben). Ohne
+# gueltiges sudo-Ticket scheitert das mitten im Lauf und sieht aus wie ein
+# kaputtes Plugin. Darum vorher sicherstellen, dass sudo ohne Rueckfrage geht.
+# hyprpm fragt bei JEDEM Befehl nach dem sudo-Passwort ("sudo echo hyprland") und
+# verwirft am Ende jedes Befehls das Ticket per "sudo -k". Ein warmes Ticket hilft
+# deshalb nichts. Loesung: hyprpm sucht sudo im PATH. Fuer die Dauer dieses Laufs
+# liegt ein kleiner sudo-Stellvertreter vorn im PATH, der NUR das nackte "sudo -k"
+# ignoriert und alles andere ans echte sudo weitergibt. So reicht EINE Eingabe pro
+# Lauf. Am Ende verwirft das Skript das Ticket selbst (wie hyprpm es taete).
+SUDO_KEEPALIVE=""
+SHIM_DIR=""
+
+cleanup() {
+    [[ -n "${SUDO_KEEPALIVE}" ]] && kill "${SUDO_KEEPALIVE}" 2>/dev/null
+    if [[ -n "${SHIM_DIR}" ]]; then
+        rm -rf "${SHIM_DIR}"
+        sudo -k 2>/dev/null || true
+    fi
+    return 0
+}
+
+setup_sudo_shim() {
+    local real
+    real="$(command -v sudo || true)"
+    [[ -n "${real}" ]] || return 0
+    SHIM_DIR="$(mktemp -d)"
+    {
+        echo '#!/bin/sh'
+        echo '# TrafkTux: ignoriert nur das nackte "sudo -k" von hyprpm'
+        echo 'if [ "$#" -eq 1 ] && [ "$1" = "-k" ]; then exit 0; fi'
+        printf 'exec "%s" "$@"\n' "${real}"
+    } >"${SHIM_DIR}/sudo"
+    chmod 755 "${SHIM_DIR}/sudo"
+    export PATH="${SHIM_DIR}:${PATH}"
+}
+
+start_sudo_keepalive() {
+    ( while true; do sleep 30; sudo -n -v 2>/dev/null || exit 0; done ) &
+    SUDO_KEEPALIVE=$!
+}
+
+ensure_sudo() {
+    if sudo -n true 2>/dev/null; then
+        [[ -t 0 && -t 1 ]] && start_sudo_keepalive
+        setup_sudo_shim
+        return 0
+    fi
+    if [[ -t 0 && -t 1 ]]; then
+        log "sudo-Passwort wird fuer hyprpm gebraucht (einmal pro Lauf)."
+        sudo -v || return 1
+        start_sudo_keepalive
+        setup_sudo_shim
+        return 0
+    fi
+    return 1
 }
 
 # Rote Fehlerleiste von Hyprland ausblenden (wird bei jedem Config-Reload neu gesetzt)
@@ -140,9 +221,35 @@ repo_matches() {
     return 1
 }
 
+# Hat hyprpm fuer dieses Repo wirklich einen BAUFEHLER gemeldet? Nur dann darf es
+# entfernt werden. Scheitert ein Update aus anderem Grund (sudo, Netz, Header),
+# wird NICHTS entfernt. Liest HP_OUT.
+#   $1 = Repo-Name laut hyprpm (aus "failed to update the following repositories")
+build_failure_evidence() {
+    local name="$1" url p
+    grep -qiF "updated ${name}, but some plugins failed to build" <<<"${HP_OUT}" && return 0
+    for url in "${REPO_URLS[@]}"; do
+        repo_matches "${url}" "${name}" || continue
+        for p in ${REPO_PLUGINS[${url}]}; do
+            grep -qiF "Plugin ${p} failed to build" <<<"${HP_OUT}" && return 0
+        done
+    done
+    return 1
+}
+
+# Sind alle Plugins dieses Repos laut "hyprpm list" schon registriert?
+plugins_registered() {
+    local url="$1" p
+    [[ -n "${LIST_OUT}" ]] || return 1
+    for p in ${REPO_PLUGINS[${url}]}; do
+        grep -qiE "Plugin ${p}[[:space:]]*$" <<<"${LIST_OUT}" || return 1
+    done
+    return 0
+}
+
 remove_repo() {
     log "Entferne ${1}"
-    hp remove "$1"
+    hp_yes remove "$1"
 }
 
 enable_plugin() {
@@ -156,75 +263,129 @@ sync_plugins() {
     wait_for_hyprland || { log "Es laeuft kein Hyprland. Das Skript muss in der Session laufen."; return 1; }
     load_conf || return 1
     network_ok || { log "Kein Netz, nichts geaendert."; notify "Hyprland Plugins" "Kein Internet"; return 1; }
+    ensure_sudo || {
+        log "hyprpm braucht sudo, und es gibt weder ein gueltiges Ticket noch ein Terminal. Nichts geaendert."
+        log "Bitte 'hyprpm update' im Terminal starten."
+        notify "Hyprland Plugins" "sudo noetig, hyprpm update im Terminal starten"
+        return 1
+    }
 
     local key
     key="$(hypr_key)"
     log "Laufendes Hyprland: ${key}"
     notify "Hyprland Plugins" "Bauen laeuft"
 
-    # 1) alles Registrierte neu bauen
-    log "hyprpm update"
-    hp update
-    local update_rc="${HP_RC}" fail_line=""
-    fail_line="$(grep -E 'failed to update the following repositories:' <<<"${HP_OUT}" | tail -n1 || true)"
+    # 1) + 2) alles Registrierte neu bauen; gescheiterte Repos entfernen und
+    # wiederholen. Nach einer ABI-Aenderung laedt Hyprland KEIN Plugin, solange
+    # nicht jedes registrierte Repo erfolgreich aktualisiert wurde. Darum wird
+    # so lange entfernt und neu aktualisiert, bis hyprpm update durchlaeuft.
+    local names=() name url matched attempt fail_line
+    for attempt in 1 2 3 4; do
+        log "hyprpm update (Versuch ${attempt})"
+        hp update
+        ((HP_RC == 0)) && break
 
-    if ((update_rc != 0)) && [[ -z "${fail_line}" ]]; then
-        # Unbekannter Fehler (z.B. Header nicht ladbar): nichts anfassen
-        log "hyprpm update fehlgeschlagen, Grund unklar. Es wurde NICHTS entfernt."
-        notify "Hyprland Plugins" "Fehlgeschlagen, siehe Log"
-        return 1
-    fi
+        fail_line="$(grep -E 'failed to update the following repositories:' <<<"${HP_OUT}" | tail -n1 || true)"
+        if [[ -z "${fail_line}" ]]; then
+            # Unbekannter Fehler (z.B. Header nicht ladbar): nichts anfassen
+            log "hyprpm update fehlgeschlagen, Grund unklar. Es wurde NICHTS weiter entfernt."
+            notify "Hyprland Plugins" "Fehlgeschlagen, siehe Log"
+            return 1
+        fi
+        if ((attempt == 4)); then
+            log "hyprpm update wird auch nach mehreren Entfernungen nicht sauber, Abbruch."
+            notify "Hyprland Plugins" "Fehlgeschlagen, siehe Log"
+            return 1
+        fi
 
-    # 2) gescheiterte Repos entfernen
-    local names=() name url matched
-    if [[ -n "${fail_line}" ]]; then
         fail_line="${fail_line#*: }"
         fail_line="${fail_line//,/ }"
+        names=()
         read -r -a names <<<"${fail_line}"
-    fi
-    for name in "${names[@]}"; do
-        matched=0
-        for url in "${REPO_URLS[@]}"; do
-            if repo_matches "${url}" "${name}"; then
-                remove_repo "${url}"
-                REMOVED["${url}"]=1
-                matched=1
-                break
-            fi
+
+        # Nur entfernen, wenn fuer JEDES gescheiterte Repo ein Baufehler gemeldet
+        # wurde. Sonst ist es ein Umgebungsproblem: nichts anfassen.
+        local unclear=()
+        for name in "${names[@]}"; do
+            build_failure_evidence "${name}" || unclear+=("${name}")
         done
-        if ((!matched)); then
-            log "Repo ${name} (nicht in der Liste) ging nicht, entferne es."
-            remove_repo "${name}"
+        if ((${#unclear[@]})); then
+            log "Update scheitert ohne gemeldeten Baufehler bei: ${unclear[*]}"
+            log "Das sieht nach sudo/Netz/Header aus, nicht nach kaputten Plugins. Es wurde NICHTS entfernt."
+            notify "Hyprland Plugins" "Fehlgeschlagen, siehe Log"
+            return 1
         fi
-    done
 
-    # 3) alle Repos der Liste (erneut) hinzufuegen. Der Rueckgabewert ist egal:
-    #    bereits vorhandene Repos melden einen Fehler. Entscheidend ist 4).
-    for url in "${REPO_URLS[@]}"; do
-        [[ -n "${REMOVED[${url}]:-}" ]] && continue
-        log "hyprpm add ${url}"
-        hp add "${url}"
-    done
-
-    # 4) Plugins aktivieren. Geht eines nicht, fliegt das ganze Repo raus.
-    local plugin ok
-    for url in "${REPO_URLS[@]}"; do
-        [[ -n "${REMOVED[${url}]:-}" ]] && continue
-        ok=1
-        for plugin in ${REPO_PLUGINS[${url}]}; do
-            if enable_plugin "${plugin}"; then
-                log "aktiv: ${plugin}"
-            else
-                log "nicht aktivierbar: ${plugin}"
-                ok=0
-                break
+        for name in "${names[@]}"; do
+            matched=0
+            for url in "${REPO_URLS[@]}"; do
+                if repo_matches "${url}" "${name}"; then
+                    remove_repo "${url}"
+                    REMOVED["${url}"]=1
+                    matched=1
+                    break
+                fi
+            done
+            if ((!matched)); then
+                log "Repo ${name} (nicht in der Liste) ging nicht, entferne es."
+                remove_repo "${name}"
             fi
         done
-        if ((ok)); then
+    done
+
+    # 3) Repos der Liste hinzufuegen, die noch nicht registriert sind (frueher
+    #    entfernte kommen so zurueck, sobald sie wieder bauen). Schon registrierte
+    #    wurden oben von hyprpm update neu gebaut und werden uebersprungen.
+    LIST_OUT="$("${HYPRPM_BIN}" list 2>&1 | sed -e 's/\x1b\[[0-9;?]*[a-zA-Z]//g' || true)"
+    for url in "${REPO_URLS[@]}"; do
+        [[ -n "${REMOVED[${url}]:-}" ]] && continue
+        if plugins_registered "${url}"; then
+            log "bereits installiert: ${url##*/}"
+            continue
+        fi
+        log "hyprpm add ${url}"
+        hp_yes add "${url}"
+        ADD_OUT["${url}"]="${HP_OUT}"
+    done
+
+    # 4) Plugins aktivieren.
+    #    Geht eines nicht UND hyprpm meldete beim Hinzufuegen einen Baufehler:
+    #    das ganze Repo wird entfernt. Meldete es keinen Baufehler (z.B. sudo/Netz
+    #    beim Installieren), wird einmal neu installiert und sonst NICHTS entfernt.
+    local plugin ok
+    enable_all() {
+        local u="$1" pl
+        for pl in ${REPO_PLUGINS[${u}]}; do
+            if enable_plugin "${pl}"; then
+                log "aktiv: ${pl}"
+            else
+                log "nicht aktivierbar: ${pl}"
+                return 1
+            fi
+        done
+        return 0
+    }
+    for url in "${REPO_URLS[@]}"; do
+        [[ -n "${REMOVED[${url}]:-}" ]] && continue
+        if enable_all "${url}"; then
             KEPT+=("${url##*/}")
-        else
+        elif grep -qi 'failed to build' <<<"${ADD_OUT[${url}]:-}"; then
+            log "${url##*/}: Baufehler beim Installieren gemeldet."
             remove_repo "${url}"
             REMOVED["${url}"]=1
+        else
+            log "${url##*/}: kein Baufehler gemeldet, versuche die Installation noch einmal."
+            hp_yes add "${url}"
+            ADD_OUT["${url}"]="${HP_OUT}"
+            if enable_all "${url}"; then
+                KEPT+=("${url##*/}")
+            elif grep -qi 'failed to build' <<<"${ADD_OUT[${url}]:-}"; then
+                remove_repo "${url}"
+                REMOVED["${url}"]=1
+            else
+                log "${url##*/}: Installation ging aus unklarem Grund nicht (siehe Log). Nichts entfernt."
+                UNCLEAR["${url}"]=1
+            fi
         fi
     done
 
@@ -232,12 +393,16 @@ sync_plugins() {
     log "hyprpm reload"
     hp reload -n
 
-    # Merken, was los war
-    local removed_names=()
+    # Merken, was los war (entfernte UND nicht installierte Repos werden spaeter
+    # beim Login nach 24 h erneut versucht)
+    local removed_names=() unclear_names=()
     : > "${REMOVED_FILE}"
     for url in "${REPO_URLS[@]}"; do
         if [[ -n "${REMOVED[${url}]:-}" ]]; then
             removed_names+=("${url##*/}")
+            echo "${url}" >> "${REMOVED_FILE}"
+        elif [[ -n "${UNCLEAR[${url}]:-}" ]]; then
+            unclear_names+=("${url##*/}")
             echo "${url}" >> "${REMOVED_FILE}"
         fi
     done
@@ -246,7 +411,15 @@ sync_plugins() {
     log "Behalten: ${KEPT[*]:-nichts}"
     if ((${#removed_names[@]})); then
         log "Entfernt (bauen nicht auf dieser Hyprland-Version): ${removed_names[*]}"
+    fi
+    if ((${#unclear_names[@]})); then
+        log "Nicht installiert (Grund unklar, siehe Log): ${unclear_names[*]}"
+    fi
+    if ((${#removed_names[@]})); then
         notify "Hyprland Plugins" "Entfernt: ${removed_names[*]}"
+        clear_error
+    elif ((${#unclear_names[@]})); then
+        notify "Hyprland Plugins" "Nicht installiert: ${unclear_names[*]}"
         clear_error
     else
         log "Alle Plugins aktiv."
@@ -279,6 +452,7 @@ auto_needed() {
 }
 
 main() {
+    trap cleanup EXIT
     exec 7>"${RUNTIME_DIR}/TrafkTuxHyprpmSync.lock"
     case "${1:---now}" in
         --now)
@@ -304,7 +478,7 @@ main() {
             clear_error
             ;;
         -h|--help)
-            sed -n '2,41p' "$0"
+            sed -n '2,46p' "$0"
             ;;
         *)
             echo "Unbekannte Option: $1 (siehe --help)" >&2
