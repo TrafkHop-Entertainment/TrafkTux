@@ -667,7 +667,13 @@ OPTIONAL_CONF="${PROFILE_DIR}/OptionalGroups.conf"
 OPTIONAL_REPO_NAME="TrafkTuxOptional"
 OPTIONAL_REPO_DIR="${PROFILE_DIR}/airootfs/opt/${OPTIONAL_REPO_NAME}"
 OPTIONAL_LIST_TARGET="/usr/share/TrafkTux/Optional"
-OPTIONAL_PKGVER="${PKGVER:-$(date +%Y.%m.%d)}"
+# Die Version bleibt KONSTANT. Vorher war sie das Build-Datum, dadurch bot pacman
+# jeden Tag "Updates" fuer alle Metapakete an, und IgnorePkg/IgnoreGroup in der
+# pacman.conf sollte das verhindern. Pamac kann ignorierte Pakete aber gar nicht
+# installieren ("Vorgang abgebrochen aufgrund von IgnorePkg"). Mit konstanter
+# Version gibt es nie ein Update, und IgnorePkg/IgnoreGroup sind nicht mehr noetig.
+# (PKGVER=... in der Umgebung ueberschreibt das weiterhin.)
+OPTIONAL_PKGVER="${PKGVER:-1.0}"
 OPTIONAL_AUR_RPC="https://aur.archlinux.org/rpc/"
 
 for cmd in pacman curl jq makepkg repo-add; do
@@ -846,8 +852,9 @@ opt_make_group() {
         echo "arch=('any')"
         echo "url='https://trafkhop-entertainment.github.io/TrafkSite'"
         echo "license=('custom')"
-        # Gruppe fuer IgnoreGroup=TrafkTuxNoAutoUpdate in pacman.conf: damit
-        # bleibt dieses Metapaket bei normalen System-Updates aussen vor.
+        # Gruppe (frueher fuer IgnoreGroup in der pacman.conf gedacht; das wird
+        # nicht mehr genutzt, weil Pamac ignorierte Pakete nicht installieren kann).
+        # Bleibt zur Kennzeichnung der Metapakete erhalten.
         echo "groups=('TrafkTuxNoAutoUpdate')"
         echo "depends=($(opt_quoted "${depends[@]}"))"
         [[ -n "${install_line}" ]] && echo "${install_line}"

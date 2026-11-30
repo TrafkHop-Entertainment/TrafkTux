@@ -16,7 +16,8 @@
 #
 # Zusaetzlich wird das lokale Optional-Repo (Pamac-Store-Eintraege) synchronisiert:
 # opt/TrafkTuxOptional -> /opt/TrafkTuxOptional. Fehlt [TrafkTuxOptional] in
-# /etc/pacman.conf, wird es samt IgnorePkg/IgnoreGroup eingetragen (mit Backup).
+# /etc/pacman.conf, wird es eingetragen; alte IgnorePkg/IgnoreGroup-Eintraege fuer
+# TrafkTux* werden entfernt (mit Backup).
 #
 # Aufruf als normaler Benutzer, NIE mit sudo:
 #   bash /usr/local/lib/trafktux/SystemUpdate.sh [--fast] [--full] [--dry-run]
@@ -307,8 +308,13 @@ process_file() {
 # Das Repo (winzige Metapakete + Datenbank) baut ISO.sh nach
 # airootfs/opt/TrafkTuxOptional. Es wird als Ganzes ersetzt (ohne Backup, es ist
 # abgeleitet). Danach:
-#   - /etc/pacman.conf bekommt [TrafkTuxOptional] sowie IgnorePkg/IgnoreGroup,
-#     falls sie fehlen (mit Backup; bei Parse-Fehler wird zurueckgerollt)
+#   - /etc/pacman.conf bekommt [TrafkTuxOptional], falls es fehlt, und die alten
+#     Eintraege IgnorePkg/IgnoreGroup fuer TrafkTux* werden entfernt (Pamac kann
+#     ignorierte Pakete nicht installieren). Mit Backup, bei Parse-Fehler
+#     wird zurueckgerollt.
+#   - veraltete TrafkTux*-Pakete im pacman-Cache werden geloescht (die Paketversion
+#     ist konstant, eine gecachte alte Datei mit gleichem Namen wuerde sonst
+#     einen Pruefsummenfehler ausloesen)
 #   - die Sync-Datenbank NUR dieses Repos wird aktualisiert. Absichtlich kein
 #     "pacman -Sy": das wuerde auch core/extra aktualisieren (Teil-Upgrade).
 OPTIONAL_REPO_NAME="TrafkTuxOptional"
@@ -322,7 +328,7 @@ sync_optional_repo() {
     local conf="${SYSROOT}/etc/pacman.conf"
     local sync_dir="${SYSROOT}/var/lib/pacman/sync"
     local tmp old db_real
-    local need_repo=0 need_pkg=0 need_grp=0
+    local need_repo=0 need_unignore=0
 
     if [[ ! -d "${src}" ]]; then
         echo "Optional-Repo: ${OPTIONAL_REPO_REL} gibt es im Repo nicht, uebersprungen."
@@ -355,6 +361,8 @@ sync_optional_repo() {
     "${OPT_SUDO[@]}" mv "${tmp}" "${dst}"
     "${OPT_SUDO[@]}" rm -rf "${old}"
     echo "Optional-Repo synchronisiert: /${OPTIONAL_REPO_REL}"
+    "${OPT_SUDO[@]}" find "${SYSROOT}/var/cache/pacman/pkg" -maxdepth 1 \
+        \( -name 'TrafkTuxOptional-*' -o -name 'TrafkTuxUpdate-*' \) -delete 2>/dev/null || true
 
     if [[ ! -f "${conf}" ]]; then
         echo "WARNUNG: ${conf} nicht gefunden, Repo wurde nicht eingetragen."
@@ -362,23 +370,26 @@ sync_optional_repo() {
     fi
 
     grep -qE "^\[${name}\]" "${conf}" || need_repo=1
-    grep -qE '^IgnorePkg[[:space:]]*=.*TrafkTuxOptional-\*' "${conf}" || need_pkg=1
-    grep -qE '^IgnoreGroup[[:space:]]*=.*TrafkTuxNoAutoUpdate' "${conf}" || need_grp=1
+    # Alte Installationen haben "IgnorePkg = TrafkTuxOptional-* TrafkTuxUpdate-*" und
+    # "IgnoreGroup = TrafkTuxNoAutoUpdate". Pamac beantwortet die libalpm-Frage
+    # "ignoriertes Paket trotzdem installieren?" nicht mit Ja und bricht JEDE
+    # Installation dieser Pakete ab ("Vorgang abgebrochen aufgrund von IgnorePkg").
+    # Die Eintraege werden darum entfernt (Updates werden jetzt ueber die konstante
+    # Paketversion verhindert, siehe ISO.sh).
+    grep -qE '^(IgnorePkg|IgnoreGroup)[[:space:]]*=.*(TrafkTuxOptional-\*|TrafkTuxUpdate-\*|TrafkTuxNoAutoUpdate)' "${conf}" && need_unignore=1
 
-    if (( need_repo || need_pkg || need_grp )); then
-        if ! grep -qE '^\[options\]' "${conf}"; then
+    if (( need_repo || need_unignore )); then
+        if (( need_repo )) && ! grep -qE '^\[options\]' "${conf}"; then
             echo "WARNUNG: kein [options]-Abschnitt in ${conf}, pacman.conf bleibt unveraendert."
             return 0
         fi
         "${OPT_SUDO[@]}" mkdir -p "${backup_base}/etc"
         "${OPT_SUDO[@]}" cp -a "${conf}" "${backup_base}/etc/pacman.conf"
-        # Ohne die Ignore-Regeln wuerde jedes Update die Metapakete neu installieren
-        # und damit TrafkTuxUpdate-* ungewollt erneut ausloesen.
-        if (( need_pkg )); then
-            "${OPT_SUDO[@]}" sed -i '/^\[options\]/a IgnorePkg   = TrafkTuxOptional-* TrafkTuxUpdate-*' "${conf}"
-        fi
-        if (( need_grp )); then
-            "${OPT_SUDO[@]}" sed -i '/^\[options\]/a IgnoreGroup = TrafkTuxNoAutoUpdate' "${conf}"
+        if (( need_unignore )); then
+            "${OPT_SUDO[@]}" sed -i -E \
+                -e '/^(IgnorePkg|IgnoreGroup)[[:space:]]*=/s/[[:space:]]+(TrafkTuxOptional-\*|TrafkTuxUpdate-\*|TrafkTuxNoAutoUpdate)//g' \
+                -e '/^(IgnorePkg|IgnoreGroup)[[:space:]]*=[[:space:]]*$/d' \
+                "${conf}"
         fi
         if (( need_repo )); then
             printf '\n# Lokales Repo mit den Optional-Metapaketen (Pamac-Store), liegt dauerhaft in /opt.\n[%s]\nSigLevel = Optional TrustAll\nServer = file:///%s\n' \
