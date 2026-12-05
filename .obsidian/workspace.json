@@ -13,12 +13,12 @@
             "state": {
               "type": "markdown",
               "state": {
-                "file": "OptionalPackages.md",
+                "file": "Docs/ToDo/Systemstruktur.md",
                 "mode": "source",
                 "source": false
               },
               "icon": "lucide-file",
-              "title": "OptionalPackages"
+              "title": "Systemstruktur"
             }
           }
         ]
@@ -185,19 +185,30 @@
       "bases:Neue Base erstellen": false
     }
   },
-  "active": "0dee9cc8a2a9674a",
+  "active": "55b15027e0d779af",
   "lastOpenFiles": [
-    "archiso/airootfs/opt/trafktux-repo/snapd-glib-debug-1.72-1-x86_64.pkg.tar.zst",
-    "archiso/airootfs/opt/trafktux-repo/snapd-glib-1.72-1-x86_64.pkg.tar.zst",
-    "archiso/aur-build/snapd-glib/snapd-glib-debug-1.72-1-x86_64.pkg.tar.zst",
-    "archiso/aur-build/snapd-glib/snapd-glib-1.72-1-x86_64.pkg.tar.zst",
-    "archiso/aur-build/snapd-glib/src/snapd-glib-1.72/build/meson-logs/install-log.txt",
-    "archiso/aur-build/snapd-glib/src/snapd-glib-1.72/build/tests/test-markdown-qt6",
-    "archiso/aur-build/snapd-glib/src/snapd-glib-1.72/build/tests/test-qt6",
-    "archiso/aur-build/snapd-glib/src/snapd-glib-1.72/build/snapd-qt/libSnapd2.so",
-    "archiso/aur-build/snapd-glib/src/snapd-glib-1.72/build/snapd-qt/libsnapd-qt-2.so.1.0.0.p/libsnapd-qt-2.so.1.0.0.symbols",
-    "archiso/aur-build/snapd-glib/src/snapd-glib-1.72/build/doc/html/type_func.Error.quark.html",
-    "archiso/aur-build/snapd-glib/src/snapd-glib-1.72/build/doc/html/style.css",
+    "Docs/ToDo/AI CHATS/partybombe – controller support",
+    "Docs/ToDo/AI CHATS/kommespaeter – iso",
+    "Docs/ToDo/AI CHATS",
+    "Docs/ToDo/Widgets.md",
+    "Docs/ToDo/System Sounds/UpdatesAvailable.ogg",
+    "Docs/ToDo/System Sounds/UnhideAll.wav",
+    "Docs/ToDo/System Sounds/Unhide.wav",
+    "Docs/ToDo/System Sounds/Pin.wav",
+    "Docs/ToDo/System Sounds/HideAll.wav",
+    "Docs/ToDo/System Sounds/Hide.wav",
+    "Docs/ToDo/System Sounds/DeviceDisconnect.wav",
+    "Docs/ToDo/System Sounds/DeviceConnect.wav",
+    "Docs/ToDo/Sounds.md",
+    "Docs/ToDo/NewSaveSystem.md",
+    "Docs/ToDo/Launcher.md",
+    "Docs/ToDo/Features.md",
+    "Docs/ToDo/EAC.md",
+    "Docs/ToDo/Design.md",
+    "Docs/ToDo/Controller_TrafkPad.md",
+    "Docs/ToDo/Bugs.md",
+    "Docs/ToDo/AppEditor.md",
+    "README.md",
     "archiso/aur-build/snapd-glib/src/snapd-glib-1.72/build/doc/html/go-up-symbolic.png",
     "archiso/aur-build/snapd-glib/src/snapd-glib-1.72/README.md",
     "archiso/aur-build/snapd-glib/src/snapd-glib-1.72/CONTRIBUTING.md",
@@ -213,17 +224,6 @@
     "archiso/aur-build/snapd/src/snapd-2.78/RELEASE.md",
     "archiso/aur-build/snapd/src/snapd-2.78/README.md",
     "archiso/aur-build/snapd/src/snapd-2.78/PULL_REQUEST_TEMPLATE.md",
-    "archiso/aur-build/snapd/src/snapd-2.78/NEWS.md",
-    "archiso/aur-build/snapd/src/snapd-2.78/HACKING.md",
-    "archiso/aur-build/snapd/src/snapd-2.78/CONTRIBUTING.md",
-    "archiso/aur-build/snapd/src/snapd-2.78/CODING.md",
-    "archiso/aur-build/snapd/src/snapd-2.78/CODE_OF_CONDUCT.md",
-    "archiso/aur-build/snapd/src/snapd-2.78/ARCHITECTURE.md",
-    "arbeitssachen grad/Oben Öffnen unten Schließen, nicht wechseln da bleibts gleich.png",
-    "README_OLDER.md",
-    "READMEOLD.md",
-    "README.md",
-    "arbeitssachen grad/Settings.md",
-    "archiso/airootfs/etc/skel/Vorlagen/MD.md"
+    "arbeitssachen grad/Oben Öffnen unten Schließen, nicht wechseln da bleibts gleich.png"
   ]
 }

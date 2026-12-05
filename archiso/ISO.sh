@@ -277,8 +277,14 @@ read -r
 HYPRPM_PLUGIN_CONF="${PROFILE_DIR}/airootfs/usr/share/trafktux/HyprpmPlugins.conf"
 [[ -f "${HYPRPM_PLUGIN_CONF}" ]] || die "Plugin-Liste fehlt: ${HYPRPM_PLUGIN_CONF}"
 declare -A REPO_PLUGINS=()
+declare -A REPO_REV=()   # optional festgenagelter Commit (rev=... in der Liste)
 while read -r _repo _plugins; do
     [[ -z "${_repo}" || "${_repo}" == \#* ]] && continue
+    if [[ "${_plugins}" == rev=* ]]; then
+        _rev="${_plugins%% *}"
+        REPO_REV["${_repo}"]="${_rev#rev=}"
+        if [[ "${_plugins}" == *" "* ]]; then _plugins="${_plugins#* }"; else _plugins=""; fi
+    fi
     [[ -n "${_plugins}" ]] || die "HyprpmPlugins.conf: keine Plugins bei ${_repo}"
     REPO_PLUGINS["${_repo}"]="${_plugins}"
 done < "${HYPRPM_PLUGIN_CONF}"
@@ -309,7 +315,7 @@ for repo in "${!REPO_PLUGINS[@]}"; do
     # hyprpm fragt interaktiv nach Bestaetigung (Trust-Warnung) - via "yes"
     # automatisch bestaetigen. Wenn das Repo schon bekannt ist, meckert
     # hyprpm ggf., das ist unkritisch (daher || true, kein echter Fehler).
-    yes | hyprpm add "${repo}" || true
+    yes | hyprpm add "${repo}" ${REPO_REV[${repo}]:+"${REPO_REV[${repo}]}"} || true
 done
 
 # Scheitert ein Repo beim Update (baut auf dieser Hyprland-Version nicht), gibt es

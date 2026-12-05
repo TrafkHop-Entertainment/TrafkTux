@@ -36,7 +36,10 @@ apply_as_root() {
     [[ -f "${src}" && ! -L "${src}" ]] || { echo "Ungueltige Datei." >&2; exit 1; }
 
     work="$(mktemp)"
-    trap 'rm -f "${work}"' EXIT
+    # Doppelte Anfuehrungszeichen: ${work} wird JETZT eingesetzt. Mit einfachen
+    # Anfuehrungszeichen war die lokale Variable beim EXIT nicht mehr gesetzt
+    # ("work ist nicht gesetzt"), und die Temp-Datei blieb liegen.
+    trap "rm -f '${work}'" EXIT
     cp -- "${src}" "${work}"
 
     # Nur Kommentare, Leerzeilen und "Server = http(s)://..." zulassen

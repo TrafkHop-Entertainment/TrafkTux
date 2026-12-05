@@ -209,6 +209,44 @@ sync_pkgurls() {
     done
 }
 
+# Fuehrt einen Befehl in einem Terminalfenster aus und wartet, bis er fertig ist.
+# Gebraucht fuer Befehle, die ein Passwort im Terminal verlangen (hyprpm ruft
+# sudo auf; ohne Terminal geht das nicht). Das Fenster bleibt nach dem Ende offen,
+# bis Enter gedrueckt wird, damit man die Ausgabe lesen kann.
+#   $1 = Fenstertitel, Rest = Befehl. Rueckgabe: Exit-Code des Befehls
+#        (127 = kein Terminal gefunden, 1 = Fenster vor dem Ende geschlossen)
+# Eigenes Terminal erzwingen: TRAFKTUX_TERMINAL=kitty
+run_in_terminal() {
+    local title="$1"; shift
+    local rcfile rc term
+    local inner='rc="$1"; shift; "$@"; echo "$?" > "$rc"; echo; read -r -p "Fertig. Enter zum Schliessen: " _'
+    local -a launch=()
+
+    for term in "${TRAFKTUX_TERMINAL:-}" xfce4-terminal kitty alacritty foot wezterm konsole gnome-terminal xterm; do
+        [[ -n "${term}" ]] && command -v "${term}" >/dev/null 2>&1 || continue
+        case "${term##*/}" in
+            xfce4-terminal) launch=("${term}" --disable-server -T "${title}" -x) ;;
+            kitty)          launch=("${term}" --title "${title}") ;;
+            alacritty)      launch=("${term}" -T "${title}" -e) ;;
+            foot)           launch=("${term}" -T "${title}") ;;
+            wezterm)        launch=("${term}" start --) ;;
+            konsole)        launch=("${term}" --nofork -e) ;;
+            gnome-terminal) launch=("${term}" --wait --) ;;
+            xterm)          launch=("${term}" -T "${title}" -e) ;;
+            *)              launch=("${term}" -e) ;;
+        esac
+        break
+    done
+    ((${#launch[@]})) || { log "Kein Terminal-Emulator gefunden."; return 127; }
+
+    rcfile="$(mktemp)"
+    "${launch[@]}" bash -c "${inner}" _ "${rcfile}" "$@" </dev/null >/dev/null 2>&1
+    rc="$(cat "${rcfile}" 2>/dev/null || true)"
+    rm -f "${rcfile}"
+    [[ "${rc}" =~ ^[0-9]+$ ]] || return 1
+    return "${rc}"
+}
+
 # Wartungs-Metapakete (TrafkTuxUpdate-*):
 #   fast|fastfull|full  SystemUpdate.sh: holt das Repo, kopiert die Dateien ins System
 #   hyprpm              HyprpmSync.sh: Hyprland-Plugins neu bauen, Kaputtes entfernen
@@ -223,11 +261,29 @@ sync_updates() {
             fast)     flags=(--fast) ;;
             fastfull) flags=(--fast --full) ;;
             full)     flags=(--full) ;;
-            hyprpm|mirrors)
-                local helper="${HYPRPM_SYNC}" helper_args=(--now)
-                [[ "${mode}" == "mirrors" ]] && { helper="${MIRROR_SYNC}"; helper_args=(); }
-                log "Wartung (${mode})"
-                if run bash "${helper}" "${helper_args[@]}"; then
+            hyprpm)
+                # hyprpm braucht das sudo-Passwort im Terminal: Fenster oeffnen
+                log "Wartung (hyprpm): oeffne ein Terminalfenster, dort das sudo-Passwort eingeben."
+                notify "Hyprland Plugins" "Terminalfenster: Passwort eingeben"
+                local term_ok=1
+                run_in_terminal "TrafkTux: Hyprland-Plugins" bash "${HYPRPM_SYNC}" --now || term_ok=0
+                # IMMER als erledigt verbuchen, auch bei Fehler oder geschlossenem Fenster.
+                # Sonst wuerde dieser Eintrag bei JEDEM Login erneut ein Terminalfenster
+                # oeffnen (nicht gebaute Eintraege werden ja bei jedem --watch-Start
+                # wiederholt) und dabei parallel zum Plugin-Laden aus Autostart.lua
+                # Plugins laden/entladen. Erneut ausfuehren: hyprpm update im Terminal,
+                # oder den Eintrag in Pamac neu installieren.
+                echo "update ${mode} ${name} ${mtime}" >> "${DONE_FILE}"
+                if ((!term_ok)); then
+                    log "hyprpm-Lauf nicht erfolgreich beendet. Wiederholen: 'hyprpm update' im Terminal."
+                    FAILED+=("update:${mode}")
+                fi
+                continue
+                ;;
+            mirrors)
+                # MirrorSync.sh fragt per Polkit (grafisch), braucht kein Terminal
+                log "Wartung (mirrors)"
+                if run bash "${MIRROR_SYNC}"; then
                     echo "update ${mode} ${name} ${mtime}" >> "${DONE_FILE}"
                 else
                     FAILED+=("update:${mode}")

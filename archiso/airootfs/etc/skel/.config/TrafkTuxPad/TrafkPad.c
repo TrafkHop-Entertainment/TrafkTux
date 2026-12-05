@@ -58,7 +58,7 @@
 #include <unistd.h>
 
 #define MAX_PADS 16
-#define PAD_PROTO 7          /* Protokollstand der Socket-Befehle (Widget prueft das) */
+#define PAD_PROTO 10         /* Protokollstand der Socket-Befehle (Widget prueft das) */
 #define TICK_MS 8
 #define KEYS_USED 256
 
@@ -67,13 +67,19 @@ enum {
     I_A, I_B, I_X, I_Y, I_L1, I_R1, I_L2, I_R2, I_SELECT, I_START, I_HOME,
     I_L3, I_R3, I_DU, I_DD, I_DL, I_DR, I_SLU, I_SLD, I_SLL, I_SLR,
     I_E1, I_E2, I_E3, I_E4, I_E5, I_E6, I_E7, I_E8,     /* Zusatztasten des Pads (Paddles, Makros ...), je Geraet aus den Faehigkeiten */
+    /* Diagonalen (nur Home-Ebene): keine echten Tasten, sondern Belegungs-Slots. Wird in der Home-Ebene der Stick bzw. das Kreuz
+     * schraeg gehalten (zwei Richtungen), loest statt der beiden Einzelrichtungen die Diagonale aus. */
+    I_SUL, I_SUR, I_SDR, I_SDL,                         /* linker Stick: oben-links, oben-rechts, unten-rechts, unten-links */
+    I_DUL, I_DUR, I_DDR, I_DDL,                         /* Steuerkreuz: dasselbe */
     I_COUNT
 };
+#define SHIFT_IN I_R3                                   /* Shift-Ebene: Home + R3 (fest, nicht mehr einstellbar) */
 #define NEXTRA 8
 static const char *INPUT_NAMES[I_COUNT] = {
     "A", "B", "X", "Y", "L1", "R1", "L2", "R2", "SELECT", "START", "HOME",
     "L3", "R3", "DU", "DD", "DL", "DR", "SLU", "SLD", "SLL", "SLR",
-    "E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8"
+    "E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8",
+    "SUL", "SUR", "SDR", "SDL", "DUL", "DUR", "DDR", "DDL"
 };
 
 typedef struct { uint8_t kind; uint16_t code; uint16_t mod; uint8_t mods; } Action; /* kind: 0 none, 1 key, 2 maus-btn, 3 scroll (code 0 hoch,1 runter,2 links,3 rechts); mods: Bit0 Shift, 1 Strg, 2 Alt, 3 Super */
@@ -94,7 +100,7 @@ typedef struct {
     char layout[48];                          /* aktives Layout: layouts/<name>.conf (Ueberschreibungen der Standardbelegung) */
     int stick_base, stick_home;               /* Maus-Stick: 0 aus, 1 Maus, 2 Scrollen (ohne / mit Home) */
     float wii_edge;                                             /* Randbereich der Kamera (Anteil), der als Bildschirmrand gilt */
-    int shift_in;                                               /* Shift-Taste der Home-Ebene: I_R3 (Standard) oder I_L3 */
+    int diag_grace_ms;                                          /* Home-Ebene: so lange warten, ob aus zwei Richtungen eine Diagonale wird (0 = aus) */
     bool gp_dpad_stick;                                         /* Gamepad-Modus, Wiimote seitlich: Kreuz = linker Stick statt Kreuz */
     bool wii_rumble;                                            /* Rumble auch an der Wiimote (in einem Kindprozess, siehe rumble_async) */
     bool wii_roll;                                              /* Drehung der Wiimote (Rollwinkel aus den zwei IR-Punkten) ausgleichen */
@@ -102,6 +108,17 @@ typedef struct {
     float wii_tau;                            /* Glaettung 1..4 -> Zeitkonstante in s (gross = traege) */
     int wii_mode, wii_alt_mode;               /* 0 absolut, 1 relativ (Delta), 2 Joystick (Abstand zur Mitte) */
     float wii_rel_scale;                      /* relativ: Pixel pro ganzer Bildschirmbreite */
+    bool jc_dual;                             /* Joy-Con: true = L+R zu EINEM Pad verschmelzen (Dual), false = jeder Joy-Con einzeln (Spieler 1/2) */
+    int jc_gyro;                              /* Gyro-Zeiger: 0 aus, 1 nur solange die Zielen-Taste gehalten wird, 2 immer */
+    int jc_gyro_src;                          /* Dual: welcher Joy-Con zeigt: 0 rechts, 1 links (einzeln: jeder seinen eigenen) */
+    int jc_gyro_btn;                          /* Zielen-Taste (logischer Eingang): kurz = normale Taste, gehalten = Zielen */
+    int jc_aim_ms;                            /* ab dieser Haltedauer gilt es als Zielen statt als Tippen; 0 = reine Zielen-Taste */
+    bool jc_roll_learn;                       /* Rollachse aus dem Rollen lernen */
+    float jc_roll_gate, jc_roll_angle;        /* Roll-Sperre: ab dieser Drehrate (Grad/s) um die Zeigeachse; 0 = aus / Achsabweichung (Grad), die noch als Rollen zaehlt */
+    int jc_layout;                            /* einzelner Joy-Con: 0 horizontal, 1 horizontal gedreht, 2 vertikal */
+    float jc_gyro_sens;                       /* Pixel pro Grad */
+    bool jc_gyro_flip_x, jc_gyro_flip_y;
+    unsigned jc_combo_mask;                   /* einzelner Joy-Con: Kombi Modus-Wechsel (Standard SL+SR) */
     unsigned wii_combo_mask, wii_mode_mask;   /* Wiimote: Kombi AN/AUS, Kombi Zeigermodus (Bits = interne Eingaben) */
     int wii_mode_hold_ms;
     bool wii_area_active;                     /* Zeigerbereich folgt dem fokussierten Monitor (aktiver Workspace) */
@@ -119,6 +136,7 @@ typedef struct Pad {
     bool src_btn[I_COUNT], src_abs[I_COUNT], down[I_COUNT];
     bool ignore[I_COUNT];          /* beim Aktivieren schon gehalten */
     bool pending[I_COUNT], swallowed[I_COUNT];
+    bool pending_lay[I_COUNT];     /* verzoegerte Taste: Ebene (Home?) zum Zeitpunkt des Drueckens - gilt auch, wenn Home inzwischen los ist */
     int64_t pending_at[I_COUNT];
     Action held[I_COUNT];
     bool held_valid[I_COUNT];
@@ -135,6 +153,26 @@ typedef struct Pad {
     bool ax_set;
     int ax[4];                     /* rechter Stick X/Y, L2-/R2-Achse (-1 = keine) */
     int wii;                       /* 0 normales Pad, 1 Wiimote (Tasten), 2 Nunchuk, 3 IR-Kamera */
+    int jc;                        /* 0 kein Joy-Con, 1 Joy-Con (L), 2 Joy-Con (R), 3 IMU-Knoten ("... (IMU)", Gyro/Beschleunigung) */
+    int jc_side;                   /* IMU: zu welchem Joy-Con (1 L, 2 R) */
+    struct Pad *jcpair;            /* verschmolzen (Dual): der jeweils andere Joy-Con; sonst NULL. L ist das Kern-Pad. */
+    float jc_x, jc_y;              /* Joy-Con-Stick roh (fuer das Drehen im Einzelmodus) */
+    float im_acc[3], im_up[3], im_f[3], im_rate[3], im_bias[3];   /* IMU: Beschleunigung (G), "oben" (per Gyro nachgefuehrt, per Schwerkraft korrigiert), Zeigerichtung (waagrecht, weltfest), Gyro (Grad/s), Gyro-Ruhewert */
+    int64_t im_ts, im_ts_new;      /* IMU: letzter MSC_TIMESTAMP (us) */
+    bool im_ok, im_f_ok;           /* IMU: "oben" bzw. Zeigerichtung initialisiert (bleibt danach ueber alle Tastendruecke erhalten) */
+    float im_wsum[3], im_wmin[3], im_wmax[3], im_amin[3], im_amax[3];   /* IMU: Messfenster fuer den Gyro-Ruhewert */
+    int im_wn, im_cal;             /* IMU: Werte im Fenster / Anzahl uebernommener Ruhefenster */
+    float im_vx, im_vy;            /* IMU: Zeigergeschwindigkeit in Pixel pro Sekunde */
+    float im_gate, im_gate_hold;   /* IMU: Roll-Sperre (1 = offen, 0 = zu) und Restzeit (s), die sie nach dem Rollen noch zu bleibt */
+    int im_pax;                    /* IMU: Haltung des Joy-Con (0 = X zeigt zum Bildschirm: flach gehalten, 1 = -Z zeigt zum Bildschirm: aufrecht gehalten) */
+    float im_ax[2][3];             /* IMU: Rollachse je Haltung (Einheitsvektor im Joy-Con-System, zum Bildschirm gerichtet); wird aus dem echten Handgelenk-Rollen gelernt */
+    float im_yax[3];               /* IMU: Achse fuer waagrechte Zeigerbewegung (Gieren), stetig nachgefuehrt; zeigt "oben" der Welt, wo das moeglich ist */
+    float im_env, im_rl;           /* IMU: Huellkurve der Rollrate (Grad/s) und geglaettete Drehrate quer dazu */
+    int64_t im_live;               /* IMU: bis wann die Geschwindigkeit gilt */
+    int jc_lay;                    /* Joy-Con: Layout, mit dem der Zustand aufgebaut wurde */
+    int64_t jc_aim_t0, jc_t0[2];   /* Joy-Con: Zielen-Taste gedrueckt seit / Stick-Mitte: Beginn des Beobachtungsfensters */
+    float jc_aim_move, jc_aim_dx, jc_aim_dy;   /* Joy-Con: seit dem Druecken der Zielen-Taste gezeigter Weg (Betrag) und Verschiebung (px) - Tipp-Erkennung + Zuruecknehmen */
+    float jc_c[2], jc_lo[2], jc_hi[2];   /* Joy-Con: Stick-Mitte (Drift) + Beobachtungsfenster */
     char uniq[32];                 /* Bluetooth-Adresse: ordnet Nunchuk/IR dem richtigen Wiimote zu */
     int cx, cy;                    /* Nunchuk-Stick: Ruhelage */
 } Pad;
@@ -286,7 +324,7 @@ static void build_maps(void) {
         map_base[I_SLL] = K(KEY_LEFT); map_base[I_SLR] = K(KEY_RIGHT);
     }
     /* Home-Ebene: F13..F24 (KEY_F13=183). Hyprland-Binds: "code:<evdev+8>" in ControllerBinds.lua.
-       Mit gehaltenem R3 ("Shift-Ebene", einstellbar: shift_btn = L3|R3) kommt Shift+<dieselbe Taste>
+       Mit gehaltenem R3 ("Shift-Ebene", fest auf R3) kommt Shift+<dieselbe Taste>
        und der rechte Stick (Scroll) ist abgeschaltet (siehe press_action).
          F13 Launcher (Shift: Optionen)   F14 Power-Menue        F16 Hyprexpo      F17 Screenshot
          F18 Verstecken (Shift: alle)     F19 Pin                F20 Bar sperren   F21/F22 Workspace zurueck/vor
@@ -302,6 +340,15 @@ static void build_maps(void) {
     map_home[I_SLL] = KM(KEY_LEFTCTRL, KEY_F14);
     map_home[I_SLD] = KM(KEY_LEFTCTRL, KEY_F15);
     map_home[I_SLR] = KM(KEY_LEFTCTRL, KEY_F16);
+    /* Diagonal-Fokus zwischen floatenden Fenstern: wie die Tastatur (Super+q = oben-links, e = oben-rechts, x = unten-rechts, < = unten-links).
+       Gilt fuer den linken Stick UND das Steuerkreuz (nur Home-Ebene, nur wenn zwei Richtungen zusammen gehalten werden). */
+    {
+        static const int dg[4] = { KEY_Q, KEY_E, KEY_X, KEY_102ND };
+        for (int k = 0; k < 4; k++) {
+            map_home[I_SUL + k] = (Action){1, (uint16_t)dg[k], 0, 8};
+            map_home[I_DUL + k] = (Action){1, (uint16_t)dg[k], 0, 8};
+        }
+    }
     if (cfg.swap_dpad) {                    /* D-Pad <-> linker Stick, in BEIDEN Ebenen */
         static const int dp[4] = { I_DU, I_DD, I_DL, I_DR }, sl[4] = { I_SLU, I_SLD, I_SLL, I_SLR };
         for (int k = 0; k < 4; k++) {
@@ -354,9 +401,9 @@ static void cfg_defaults(void) {
         .enabled = true, .start_active = true, .left_wasd = true, .swap_ab = false,
         .rumble = true, .notify = true, .sounds = true, .scroll_invert = false,
         .stick_thr = 0.5f, .mouse_dz = 0.12f, .mouse_speed = 900.f, .mouse_curve = 1.8f,
-        .scroll_speed = 1500.f, .combo_hold_ms = 1000, .combo_grace_ms = 80,
+        .scroll_speed = 800.f, .combo_hold_ms = 1000, .combo_grace_ms = 80,
         .ov_rx = -2, .ov_ry = -2, .ov_l2 = -2, .ov_r2 = -2, .home_btn = BTN_MODE, .home_release_ms = 350, .debug = false, .home_tap = true,
-        .shift_in = I_R3, .wii_rumble = true, .wii_roll = true, .wii_edge = 0.03f, .wii_pointer = true, .wii_flip_x = true, .wii_flip_y = false, .wii_nun_flip_y = true,
+        .diag_grace_ms = 70, .wii_rumble = true, .wii_roll = true, .wii_edge = 0.03f, .wii_pointer = true, .wii_flip_x = true, .wii_flip_y = false, .wii_nun_flip_y = true,
         .layout = "default", .stick_base = 1, .stick_home = 2,
         .wii_tau = 0.2f, .wii_mode = 0, .wii_alt_mode = 1, .wii_rel_scale = 2500.f, .wii_x0 = 0.f, .wii_y0 = 0.f, .wii_x1 = 1.f, .wii_y1 = 1.f,
     };
@@ -364,6 +411,8 @@ static void cfg_defaults(void) {
     cfg.wii_combo_mask = (1u << I_START) | (1u << I_SELECT);      /* + und -  */
     cfg.wii_mode_mask = (1u << I_A) | (1u << I_B);                /* 1 und 2  */
     cfg.wii_mode_hold_ms = 600;
+    cfg.jc_dual = true; cfg.jc_gyro = 1; cfg.jc_gyro_src = 0; cfg.jc_gyro_btn = I_R2; cfg.jc_gyro_sens = 20.f; cfg.jc_aim_ms = 220; cfg.jc_roll_gate = 20.f; cfg.jc_roll_angle = 40.f; cfg.jc_roll_learn = true; cfg.jc_layout = 0;
+    cfg.jc_combo_mask = (1u << I_L1) | (1u << I_R1);              /* SL + SR (einzelner Joy-Con) */
 }
 static bool parse_bool(const char *v, bool def) {
     if (!strcasecmp(v, "true") || !strcmp(v, "1") || !strcasecmp(v, "yes") || !strcasecmp(v, "on")) return true;
@@ -391,6 +440,7 @@ static int parse_code(const char *v, int type, int def) {
     return def;
 }
 
+static int input_by_name(const char *nm);
 static void cfg_apply_kv(const char *k, const char *v) {
     if (!strcmp(k, "enabled")) cfg.enabled = parse_bool(v, cfg.enabled);
     else if (!strcmp(k, "start_active")) cfg.start_active = parse_bool(v, cfg.start_active);
@@ -398,7 +448,8 @@ static void cfg_apply_kv(const char *k, const char *v) {
     else if (!strcmp(k, "swap_xy")) cfg.swap_xy = parse_bool(v, cfg.swap_xy);
     else if (!strcmp(k, "nintendo_layout")) cfg.swap_ab = cfg.swap_xy = parse_bool(v, cfg.swap_ab);
     else if (!strcmp(k, "swap_dpad")) cfg.swap_dpad = parse_bool(v, cfg.swap_dpad);
-    else if (!strcmp(k, "shift_btn")) cfg.shift_in = strcasecmp(v, "L3") == 0 ? I_L3 : I_R3;
+    else if (!strcmp(k, "shift_btn")) { /* entfernt: die Shift-Ebene liegt fest auf Home + R3 (alter Schluessel wird ignoriert) */ }
+    else if (!strcmp(k, "diag_grace_ms")) cfg.diag_grace_ms = (int)clampf((float)atoi(v), 0.f, 250.f);
     else if (!strcmp(k, "mouse_stick")) cfg.mouse_left = strcasecmp(v, "left") == 0;
     else if (!strcmp(k, "swap_ab")) cfg.swap_ab = parse_bool(v, cfg.swap_ab);
     else if (!strcmp(k, "rumble")) cfg.rumble = parse_bool(v, cfg.rumble);
@@ -411,7 +462,7 @@ static void cfg_apply_kv(const char *k, const char *v) {
     else if (!strcmp(k, "mouse_deadzone")) cfg.mouse_dz = clampf(atof(v), 0.0f, 0.6f);
     else if (!strcmp(k, "mouse_speed")) cfg.mouse_speed = clampf(atof(v), 50.f, 6000.f);
     else if (!strcmp(k, "mouse_curve")) cfg.mouse_curve = clampf(atof(v), 1.0f, 4.0f);
-    else if (!strcmp(k, "scroll_speed")) cfg.scroll_speed = clampf(atof(v), 100.f, 10000.f);
+    else if (!strcmp(k, "scroll_speed")) cfg.scroll_speed = clampf(atof(v), 20.f, 10000.f);
     else if (!strcmp(k, "toggle_hold_ms")) cfg.combo_hold_ms = (int)clampf(atoi(v), 300, 5000);
     else if (!strcmp(k, "combo_grace_ms")) cfg.combo_grace_ms = (int)clampf(atoi(v), 0, 300);
     else if (!strcmp(k, "home_release_ms")) cfg.home_release_ms = (int)clampf(atoi(v), 0, 1500);
@@ -435,6 +486,19 @@ static void cfg_apply_kv(const char *k, const char *v) {
         if (!strcmp(k, "wii_mode")) cfg.wii_mode = m; else cfg.wii_alt_mode = m ? m : 1;
     }
     else if (!strcmp(k, "wii_rel_scale")) cfg.wii_rel_scale = clampf((float)atof(v), 300.f, 8000.f);
+    else if (!strcmp(k, "joycon_mode")) cfg.jc_dual = strcasecmp(v, "single") != 0;
+    else if (!strcmp(k, "jc_gyro")) cfg.jc_gyro = !strcasecmp(v, "off") ? 0 : !strcasecmp(v, "always") ? 2 : 1;
+    else if (!strcmp(k, "jc_gyro_side")) cfg.jc_gyro_src = strcasecmp(v, "left") == 0 ? 1 : 0;
+    else if (!strcmp(k, "jc_gyro_button")) { int i = input_by_name(v); if (i >= 0 && i <= I_R3) cfg.jc_gyro_btn = i; }
+    else if (!strcmp(k, "jc_gyro_speed")) cfg.jc_gyro_sens = clampf((float)atof(v), 3.f, 100.f);
+    else if (!strcmp(k, "jc_aim_ms")) cfg.jc_aim_ms = (int)clampf((float)atoi(v), 0.f, 800.f);
+    else if (!strcmp(k, "jc_roll_gate")) cfg.jc_roll_gate = clampf((float)atof(v), 0.f, 150.f);
+    else if (!strcmp(k, "jc_roll_learn")) cfg.jc_roll_learn = parse_bool(v, cfg.jc_roll_learn);
+    else if (!strcmp(k, "jc_roll_angle")) cfg.jc_roll_angle = clampf((float)atof(v), 5.f, 60.f);
+    else if (!strcmp(k, "jc_layout")) cfg.jc_layout = !strcasecmp(v, "vertical") ? 2 : !strcasecmp(v, "horizontal_flip") ? 1 : 0;
+    else if (!strcmp(k, "jc_gyro_flip_x")) cfg.jc_gyro_flip_x = parse_bool(v, cfg.jc_gyro_flip_x);
+    else if (!strcmp(k, "jc_gyro_flip_y")) cfg.jc_gyro_flip_y = parse_bool(v, cfg.jc_gyro_flip_y);
+    else if (!strcmp(k, "jc_toggle_combo")) { unsigned m = parse_combo(v); if (m) cfg.jc_combo_mask = m; }
     else if (!strcmp(k, "wii_toggle_combo")) { unsigned m = parse_combo(v); if (m) cfg.wii_combo_mask = m; }
     else if (!strcmp(k, "wii_mode_combo")) { if (!strcasecmp(v, "none")) cfg.wii_mode_mask = 0; else { unsigned m = parse_combo(v); if (m) cfg.wii_mode_mask = m; } }
     else if (!strcmp(k, "wii_mode_hold_ms")) cfg.wii_mode_hold_ms = (int)clampf((float)atoi(v), 200, 3000);
@@ -531,10 +595,17 @@ static int input_by_name(const char *nm) {
 
 static int stick_mode_by_name(const char *v) { return !strcmp(v, "mouse") ? 1 : !strcmp(v, "scroll") ? 2 : !strcmp(v, "none") ? 0 : -1; }
 
+/* Eingebautes zweites Standard-Layout "joycon": L1 = Rechtsklick, R1 = E, R2 = Q (L2 bleibt Linksklick). Die Home-Ebene folgt als Super + Taste:
+ * Super+Rechtsklick (Fenster skalieren), Super+E / Super+Q (Diagonal-Fokus, wie auf der Tastatur). Eine gleichnamige Datei layouts/joycon.conf
+ * hat Vorrang (das Widget legt sie an, damit man sie bearbeiten kann). */
+static const char JOYCON_LAYOUT[] =
+    "base.L1 = mouse:right\nbase.R1 = e\nbase.R2 = q\n"
+    "home.L1 = super+mouse:right\nhome.R1 = super+e\nhome.R2 = super+q\n";
 static void layout_apply(void) {
     if (!layout_dir[0] || !cfg.layout[0]) return;
     char path[640]; snprintf(path, sizeof path, "%s/%s.conf", layout_dir, cfg.layout);
     FILE *f = fopen(path, "r");
+    if (!f && !strcmp(cfg.layout, "joycon")) f = fmemopen((void *)JOYCON_LAYOUT, sizeof JOYCON_LAYOUT - 1, "r");
     if (!f) return;
     char line[160];
     while (fgets(line, sizeof line, f)) {
@@ -774,6 +845,17 @@ static void gpad_input(Pad *p, int i, bool d) {
         gpad_out(gp_out[i], false);
     }
 }
+/* verschmolzene Joy-Cons im Gamepad-Modus: 1:1 wie ein Pro Controller (nach Lage der Tasten, wie Xbox) */
+static const unsigned char JC_GO[I_COUNT] = {
+    [I_A] = GO_A, [I_B] = GO_B, [I_X] = GO_X, [I_Y] = GO_Y, [I_L1] = GO_LB, [I_R1] = GO_RB, [I_L2] = GO_LT, [I_R2] = GO_RT,
+    [I_SELECT] = GO_BACK, [I_START] = GO_START, [I_HOME] = GO_GUIDE, [I_L3] = GO_L3, [I_R3] = GO_R3,
+    [I_DU] = GO_DU, [I_DD] = GO_DD, [I_DL] = GO_DL, [I_DR] = GO_DR };
+static void gpad_pro_input(int i, bool d) {
+    int go = JC_GO[i];
+    if (!go) return;
+    if (d) { if (gp_in[i]) return; gp_in[i] = true; gp_out[i] = (unsigned char)go; gpad_out(go, true); }
+    else if (gp_in[i]) { gp_in[i] = false; gpad_out(gp_out[i], false); }
+}
 static void gpad_release_all(void) {
     for (int i = 0; i < I_COUNT; i++) if (gp_in[i]) gpad_input(NULL, i, false);
     for (int k = 0; k < 8; k++) gp_dig[k] = false;
@@ -788,7 +870,10 @@ static int cur_mode(void) { return g.active ? MODE_KEYBOARD : g.gpad ? MODE_GAME
 static const char *mode_name(int m) { return m == MODE_KEYBOARD ? "keyboard" : m == MODE_GAMEPAD ? "gamepad" : "off"; }
 static int mode_next(int m) { return m == MODE_KEYBOARD ? MODE_GAMEPAD : m == MODE_GAMEPAD ? MODE_OFF : MODE_KEYBOARD; }
 /* Welche Pads fangen wir im aktuellen Modus ab? Tastatur: alle. Gamepad: nur die Wiimote-Knoten. */
-static bool mode_grabs(const Pad *p) { return g.active || (g.gpad && p->wii); }
+static bool mode_grabs(const Pad *p) {
+    if (p->jc == 3) return false;                                   /* IMU-Knoten: nichts abzufangen */
+    return g.active || (g.gpad && (p->wii || p->jc));              /* Gamepad: Wiimote + Joy-Cons (verschmolzen wie ein Pro Controller, einzeln wie ein kleines Pad) */
+}
 
 static void pad_reset_state(Pad *p) {
     memset(p->pending, 0, sizeof p->pending);
@@ -832,7 +917,7 @@ static void set_mode(int m, bool announce) {
 static void set_active(bool on, bool announce) { set_mode(on ? MODE_KEYBOARD : MODE_OFF, announce); }
 
 /* ─────────────────────────────── Eingabe-Logik ─────────────────────────────── */
-static unsigned toggle_mask(const Pad *p) { return p->wii == 1 ? cfg.wii_combo_mask : cfg.combo_mask; }
+static unsigned toggle_mask(const Pad *p) { return p->wii == 1 ? cfg.wii_combo_mask : (p->jc && !p->jcpair) ? cfg.jc_combo_mask : cfg.combo_mask; }
 static unsigned mode_mask(const Pad *p) { return p->wii == 1 ? cfg.wii_mode_mask : 0; }
 static bool mask_down(const Pad *p, unsigned m) {
     if (!m) return false;
@@ -845,6 +930,21 @@ static bool combo_member(const Pad *p, int i) { return i <= I_DR && ((toggle_mas
 static bool combo_partner(const Pad *p, int i, int j) {       /* i und j gehoeren zur selben Kombi */
     unsigned ms[2] = { toggle_mask(p), mode_mask(p) };
     for (int k = 0; k < 2; k++) if ((ms[k] & (1u << i)) && (ms[k] & (1u << j))) return true;
+    return false;
+}
+/* Sieht das Druecken von i nach dem Aufbau einer Kombi aus? Nur wenn mit i ALLE BIS AUF HOECHSTENS EINE Taste der Kombi gehalten werden
+ * (bei 2er-Kombis: beide). Fruehere Regel "irgendeine andere Kombi-Taste ist gehalten" hat Einzeltasten verschluckt: R1 halten + L1,
+ * Minus oder Plus druecken ging nicht mehr. */
+static bool combo_building(const Pad *p, int i) {
+    unsigned ms[2] = { toggle_mask(p), mode_mask(p) };
+    for (int k = 0; k < 2; k++) {
+        unsigned m = ms[k];
+        if (!(m & (1u << i))) continue;
+        int total = __builtin_popcount(m), n = 1;
+        for (int j = 0; j <= I_DR; j++) if (j != i && (m & (1u << j)) && p->down[j]) n++;
+        int need = total - 1 < 2 ? 2 : total - 1;
+        if (n >= need) return true;
+    }
     return false;
 }
 
@@ -867,20 +967,63 @@ static bool layer_on(Pad *p) {
     return p->home_armed;
 }
 
-static void press_action(Pad *p, int i) {
-    bool lay = layer_on(p);
-    Action a = p->wii ? (lay ? wmap_home[i] : wmap_base[i]) : (lay ? map_home[i] : map_base[i]);
-    /* Shift-Ebene: Home + Shift-Taste (R3, einstellbar: shift_btn) gehalten -> Shift zur Taste der Home-Ebene dazu (nur Gamepad) */
-    if (lay && !p->wii && i != cfg.shift_in && p->down[cfg.shift_in] && map_home[cfg.shift_in].kind == 0 && a.kind == 1) a.mods |= 1;
+/* Aktion a fuer Eingang i ausloesen und merken (fuers saubere Loslassen, auch wenn sich die Ebene dazwischen aendert) */
+static void press_hold(Pad *p, int i, Action a, bool lay) {
+    /* Shift-Ebene: Home + R3 gehalten -> Shift zur Taste der Home-Ebene dazu (nur Gamepad) */
+    if (lay && !p->wii && i != SHIFT_IN && p->down[SHIFT_IN] && map_home[SHIFT_IN].kind == 0 && a.kind == 1) a.mods |= 1;
     if (lay) { p->home_used = true; if (!p->home) p->home_armed = false; }
     p->held[i] = a;
     p->held_valid[i] = true;
     apply_action(&a, +1);
 }
+static void press_action_l(Pad *p, int i, bool lay) {
+    Action a = p->wii ? (lay ? wmap_home[i] : wmap_base[i]) : (lay ? map_home[i] : map_base[i]);
+    press_hold(p, i, a, lay);
+}
+static void press_action(Pad *p, int i) { press_action_l(p, i, layer_on(p)); }
 static void release_action(Pad *p, int i) {
     if (!p->held_valid[i]) return;
     p->held_valid[i] = false;
     apply_action(&p->held[i], -1);
+}
+
+/* Selbstheilung: Tasten/Maustasten, die nach aussen gedrueckt sind, aber zu keiner gehaltenen Eingabe mehr gehoeren, wuerden sonst bis zum
+ * Neustart haengen (z.B. Super haengt -> jeder Linksklick wird zu Super+Klick = Fenster verschieben). Stimmt die Buchfuehrung nicht mit den
+ * tatsaechlich gehaltenen Eingaben ueberein, wird freigegeben. Rueckgabe: Anzahl korrigierter Eintraege. */
+static int outputs_audit(void) {
+    int fixed = 0, ek[KEYS_USED] = {0}, eb[3] = {0};
+    for (int n = 0; n < MAX_PADS; n++) {
+        Pad *p = pads[n];
+        if (!p) continue;
+        for (int i = 0; i < I_COUNT; i++) {
+            if (!p->held_valid[i]) continue;
+            if (!p->down[i]) { release_action(p, i); fixed++; continue; }       /* Eingabe ist los, die Aktion haengt noch */
+            const Action *a = &p->held[i];
+            if (a->kind != 1 && a->kind != 2) continue;
+            if (a->mod && a->mod < KEYS_USED) ek[a->mod]++;
+            for (int b = 0; b < 4; b++) if (a->mods & (1 << b)) ek[MOD_KEYS[b]]++;
+            if (a->kind == 1) { if (a->code < KEYS_USED) ek[a->code]++; }
+            else if (a->code >= BTN_LEFT && a->code <= BTN_MIDDLE) eb[a->code - BTN_LEFT]++;
+        }
+    }
+    for (int c = 1; c < KEYS_USED; c++)
+        if (kref[c] != ek[c]) {
+            logf_("Selbstheilung: Taste %d haengt (Zaehler %d, erwartet %d) - freigegeben", c, kref[c], ek[c]);
+            if (kref[c] > 0 && ek[c] == 0) out_key(c, 0);
+            kref[c] = ek[c]; fixed++;
+        }
+    for (int b = 0; b < 3; b++)
+        if (bref[b] != eb[b]) {
+            logf_("Selbstheilung: Maustaste %d haengt (Zaehler %d, erwartet %d) - freigegeben", b, bref[b], eb[b]);
+            if (bref[b] > 0 && eb[b] == 0) out_btn(BTN_LEFT + b, 0);
+            bref[b] = eb[b]; fixed++;
+        }
+    return fixed;
+}
+static bool outputs_held(void) {
+    for (int c = 1; c < KEYS_USED; c++) if (kref[c] > 0) return true;
+    for (int b = 0; b < 3; b++) if (bref[b] > 0) return true;
+    return false;
 }
 
 /* Fuer den Mapping-Editor: wirksame Belegung + Live-Zustand als Text */
@@ -956,6 +1099,56 @@ static void combo_check(Pad *p) {
 static bool detect_on;
 static char detect_name[16];
 
+static float acc_x, acc_y, acc_sx, acc_sy;                 /* Mausbewegung/Scrollen, die der Tick ausgibt */
+static void pointer_flush(void) {                          /* aufgelaufene Mausbewegung sofort ausgeben (nicht erst im naechsten Tick) */
+    int ix = (int)acc_x, iy = (int)acc_y;
+    if (ix) { acc_x -= (float)ix; out_rel(REL_X, ix); }
+    if (iy) { acc_y -= (float)iy; out_rel(REL_Y, iy); }
+#ifndef TRAFKPAD_TEST
+    if (ix || iy) out_rel_sync();
+#endif
+}
+#define JC_TAP_MOVE_PX 150.f                               /* Zielen-Taste: kurz gedrueckt UND weniger gezeigt = Tipp (normale Taste) */
+
+/* Richtungs-Gruppen fuer Diagonalen: 1 = linker Stick (I_SLU..I_SLR), 2 = Steuerkreuz (I_DU..I_DR); Reihenfolge je Gruppe hoch, runter, links, rechts */
+static int dir_group(int i) { return (i >= I_SLU && i <= I_SLR) ? 1 : (i >= I_DU && i <= I_DR) ? 2 : 0; }
+static int dir_base(int grp) { return grp == 1 ? I_SLU : I_DU; }
+static int diag_slot(int grp, int o1, int o2) {               /* o1/o2: Versatz 0..3, einer senkrecht (0/1), einer waagrecht (2/3) */
+    int v = o1 < 2 ? o1 : o2, h = o1 < 2 ? o2 : o1;
+    int idx = v == 0 ? (h == 2 ? 0 : 1) : (h == 3 ? 2 : 3);   /* UL, UR, DR, DL */
+    return (grp == 1 ? I_SUL : I_DUL) + idx;
+}
+static bool diag_mapped(int grp) {
+    for (int k = 0; k < 4; k++) if (map_home[(grp == 1 ? I_SUL : I_DUL) + k].kind) return true;
+    return false;
+}
+/* Richtung i wurde in der Home-Ebene gedrueckt. true = behandelt (wartet kurz bzw. loest die Diagonale aus). Kommt innerhalb der Wartezeit
+ * eine senkrechte zweite Richtung dazu, wird NUR die Diagonale ausgeloest (die beiden Einzelrichtungen gelten als verschluckt). */
+static bool dir_diag_press(Pad *p, int i) {
+    int grp = dir_group(i);
+    if (!grp || p->wii || cfg.diag_grace_ms <= 0 || !layer_on(p) || !diag_mapped(grp)) return false;
+    int base = dir_base(grp), off = i - base;
+    int lo = off < 2 ? 2 : 0;                                 /* senkrechte Gegenstuecke: bei i hoch/runter links/rechts und umgekehrt */
+    for (int o = lo; o < lo + 2; o++) {
+        int j = base + o;
+        if (!p->down[j] || !p->pending[j]) continue;
+        Action a = map_home[diag_slot(grp, off, o)];
+        p->pending[j] = false;
+        if (a.kind) {
+            p->swallowed[j] = true;
+            press_hold(p, i, a, true);
+        } else {                                              /* Diagonale nicht belegt: beide Einzelrichtungen wie gehabt */
+            press_action_l(p, j, true);
+            press_action_l(p, i, true);
+        }
+        return true;
+    }
+    p->pending[i] = true; p->pending_lay[i] = true;
+    p->pending_at[i] = clock_ms() + cfg.diag_grace_ms;
+    return true;
+}
+
+static bool jc_tap;                                    /* Zielen-Taste kurz getippt: Aktion normal ausfuehren */
 static void on_input_change(Pad *p, int i, bool down) {
     if (down && detect_on) {                   /* Mapping-Editor: naechste Eingabe nur melden, nicht ausfuehren */
         snprintf(detect_name, sizeof detect_name, "%s", INPUT_NAMES[i]);
@@ -974,11 +1167,25 @@ static void on_input_change(Pad *p, int i, bool down) {
     if (g.gpad) {                              /* Gamepad-Modus: Wiimote-Eingaben gehen als Gamepad nach aussen */
         if (p->ignore[i]) { if (!down) p->ignore[i] = false; combo_check(p); return; }
         if (p->wii == 1 && i != I_SLU && i != I_SLD && i != I_SLL && i != I_SLR && i < I_E1) gpad_input(p, i, down);
+        else if (p->jc && i < I_SLU) gpad_pro_input(i, down);
         combo_check(p);
         return;
     }
     if (!g.active) { combo_check(p); return; }
     if (p->ignore[i]) { if (!down) p->ignore[i] = false; combo_check(p); return; }
+    /* Zielen-Taste (Gyro): der Zeiger folgt SOFORT beim Druecken (kein Verzoegern). Die Taste selbst: kurz gedrueckt und kaum bewegt =
+     * normale Taste (Tipp; der Klick-Ruckler wird zurueckgenommen), laenger gehalten = nur Zielen.
+     * Haltezeit 0 = reine Zielen-Taste: sie loest NIE ihre normale Aktion aus (nur Gyro-Zeiger). */
+    if (p->jc && cfg.jc_gyro == 1 && i == cfg.jc_gyro_btn && !jc_tap) {
+        if (cfg.jc_aim_ms > 0) {
+            if (down) { p->jc_aim_t0 = clock_ms(); p->jc_aim_move = p->jc_aim_dx = p->jc_aim_dy = 0; }
+            else if (clock_ms() - p->jc_aim_t0 < cfg.jc_aim_ms && p->jc_aim_move < JC_TAP_MOVE_PX) {
+                acc_x -= p->jc_aim_dx; acc_y -= p->jc_aim_dy; pointer_flush();
+                jc_tap = true; on_input_change(p, i, true); on_input_change(p, i, false); jc_tap = false;
+            }
+        }
+        combo_check(p); return;
+    }
     if (i == I_HOME) {
         int64_t now = clock_ms();
         if (down) {
@@ -996,22 +1203,22 @@ static void on_input_change(Pad *p, int i, bool down) {
     }
 
     if (down) {
-        if (combo_member(p, i) && cfg.combo_grace_ms > 0) {
-            bool other = false;
-            for (int j = 0; j <= I_DR; j++)
-                if (j != i && p->down[j] && combo_partner(p, i, j)) other = true;
+        if (dir_diag_press(p, i)) {
+            /* Home-Ebene: Richtung kann Teil einer Diagonale werden (Entscheidung nach kurzer Wartezeit bzw. mit der 2. Richtung) */
+        } else if (combo_member(p, i) && cfg.combo_grace_ms > 0) {
+            bool other = combo_building(p, i);
             if (other) {                      /* sieht nach Kombi aus: verschlucken */
                 p->swallowed[i] = true;
                 for (int j = 0; j <= I_DR; j++)
                     if (p->pending[j] && combo_partner(p, i, j)) { p->pending[j] = false; p->swallowed[j] = true; }
             } else {
-                p->pending[i] = true;
+                p->pending[i] = true; p->pending_lay[i] = layer_on(p);
                 p->pending_at[i] = clock_ms() + cfg.combo_grace_ms;
             }
         } else press_action(p, i);
     } else {
         if (p->swallowed[i]) p->swallowed[i] = false;
-        else if (p->pending[i]) { p->pending[i] = false; press_action(p, i); release_action(p, i); }
+        else if (p->pending[i]) { p->pending[i] = false; press_action_l(p, i, p->pending_lay[i]); release_action(p, i); }
         else release_action(p, i);
     }
     combo_check(p);
@@ -1091,6 +1298,359 @@ static void pad_event(Pad *p, int type, int code, int value) {
         if (code == ax_of(p, 2)) { float t = norm_trigger(p, code, value); set_src(p, I_L2, true, p->src_abs[I_L2] ? t > 0.35f : t > 0.5f); }
         if (code == ax_of(p, 3)) { float t = norm_trigger(p, code, value); set_src(p, I_R2, true, p->src_abs[I_R2] ? t > 0.35f : t > 0.5f); }
     }
+}
+
+/* ─────────────────────────────── Joy-Con (Switch 1) ───────────────────────────────
+ * hid-nintendo legt je Joy-Con ZWEI evdev-Knoten an: "Joy-Con (L)" bzw. "(R)" (Tasten + Stick) und
+ * "... (IMU)" (Beschleunigung ABS_X/Y/Z, Gyro ABS_RX/RY/RZ). Die beiden Joy-Cons erscheinen als getrennte Pads.
+ *
+ * Einzel-Modus (joycon_mode = single, Layout jc_layout):
+ *   horizontal  : seitlich gehalten (L: Stick links, Kreuztasten rechts als A/B/X/Y; R: Stick rechts, Tasten links), Schiene (SL/SR) unten/oben
+ *   horizontal_flip : dasselbe um 180 Grad gedreht
+ *   vertical    : aufrecht wie ein kleiner Controller: Stick = linker Stick, L: Kreuztasten = Steuerkreuz, R: Tasten A/B/X/Y nach Lage
+ *   immer: SL/SR = L1/R1, L/ZL bzw. R/ZR = L2/R2, Minus = Select, Plus = Start, Stickklick = L3, Home UND Capture = Home
+ * Dual-Modus (joycon_mode = dual, nur wenn BEIDE da sind): beide zu EINEM Pad wie ein Pro Controller: Der linke Joy-Con
+ *   ist das Kern-Pad, der rechte schickt seine Eingaben dorthin. Home und Capture = Home, SL/SR links = E1/E2, SL/SR rechts = E3/E4.
+ * Gyro-Zeiger: Drehgeschwindigkeit -> Mausgeschwindigkeit (gleichmaessig im Tick ausgegeben, nicht als Haeppchen).
+ *   "oben" kommt aus der Beschleunigung (Schwerkraft): Gieren = Drehung um die Senkrechte, Nicken = Drehung um die waagrechte
+ *   Querachse zur Zeigerichtung -> Rollen (seitlich kippen) wird herausgerechnet, flach (wie eine Wii-Fernbedienung) und aufrecht. */
+static int64_t jc_live_until;                              /* solange Gyro-Daten kommen, muss der Tick weiterlaufen */
+enum { JCL_HORIZONTAL, JCL_FLIP, JCL_VERTICAL };
+
+static Pad *jc_core(Pad *p) { return (p->jc == 2 && p->jcpair) ? p->jcpair : p; }
+
+/* Paarung neu bestimmen (Pad dazugekommen/weg, Modus gewechselt). Ein Pad, dessen Rolle sich aendert, wird zurueckgesetzt. */
+static void jc_refresh(void) {
+    Pad *l = NULL, *r = NULL;
+    for (int i = 0; i < MAX_PADS; i++) {
+        if (!pads[i]) continue;
+        if (pads[i]->jc == 1 && !l) l = pads[i];
+        if (pads[i]->jc == 2 && !r) r = pads[i];
+    }
+    for (int i = 0; i < MAX_PADS; i++) {
+        Pad *p = pads[i];
+        if (!p || (p->jc != 1 && p->jc != 2)) continue;
+        Pad *want = (cfg.jc_dual && l && r && (p == l || p == r)) ? (p == l ? r : l) : NULL;
+        if (p->jcpair == want && p->jc_lay == cfg.jc_layout) continue;
+        for (int k = 0; k < I_COUNT; k++) if (p->held_valid[k]) release_action(p, k);
+        if (g.gpad) gpad_release_all();
+        memset(p->src_btn, 0, sizeof p->src_btn); memset(p->src_abs, 0, sizeof p->src_abs); memset(p->down, 0, sizeof p->down);
+        p->lx = p->ly = p->rx = p->ry = p->jc_x = p->jc_y = 0;
+        p->jcpair = want; p->jc_lay = cfg.jc_layout;
+        pad_apply_mode(p);
+        logf_("Joy-Con (%s): %s", p->jc == 1 ? "L" : "R", want ? "verschmolzen mit dem anderen (Dual)" : "einzeln (eigener Spieler)");
+    }
+}
+
+static void jc_stick_apply(Pad *p) {                          /* roher Stick -> logischer Stick/Rechter Stick des Ziel-Pads */
+    Pad *t = jc_core(p);
+    if (p->jcpair) {
+        if (p->jc == 1) { t->lx = p->jc_x; t->ly = p->jc_y; update_left_stick(t); if (g.gpad) gpad_left(t->lx, t->ly); }
+        else            { t->rx = p->jc_x; t->ry = p->jc_y; if (g.gpad) gpad_right(t->rx, t->ry); }
+        return;
+    }
+    switch (cfg.jc_layout) {                                  /* einzeln: je nach Haltung drehen (horizontal L: gegen den Uhrzeigersinn, R: mit) */
+    case JCL_VERTICAL: p->lx = p->jc_x; p->ly = p->jc_y; break;
+    case JCL_FLIP:
+        if (p->jc == 1) { p->lx = -p->jc_y; p->ly = p->jc_x; } else { p->lx = p->jc_y; p->ly = -p->jc_x; }
+        break;
+    default:
+        if (p->jc == 1) { p->lx = p->jc_y; p->ly = -p->jc_x; } else { p->lx = -p->jc_y; p->ly = p->jc_x; }
+    }
+    update_left_stick(p);
+    if (g.gpad) gpad_left(p->lx, p->ly);                      /* Gamepad-Modus: der (je nach Haltung gedrehte) Stick = linker Stick des virtuellen Pads */
+}
+
+static void jc_btn(Pad *p, int code, int v) {
+    Pad *t = jc_core(p);
+    bool m = p->jcpair != NULL;
+    int in = -1;
+    bool capture = false;
+    int lay = cfg.jc_layout;
+    if (p->jc == 1) {
+        if (code == BTN_Z) { in = I_HOME; capture = true; }                       /* Capture = zweite Home-Taste */
+        else if (m) switch (code) {
+            case BTN_TL: in = I_L1; break;      case BTN_TL2: in = I_L2; break;
+            case BTN_SELECT: in = I_SELECT; break; case BTN_THUMBL: in = I_L3; break;
+            case BTN_DPAD_UP: in = I_DU; break; case BTN_DPAD_DOWN: in = I_DD; break;
+            case BTN_DPAD_LEFT: in = I_DL; break; case BTN_DPAD_RIGHT: in = I_DR; break;
+            case BTN_TR: in = I_E1; break;      case BTN_TR2: in = I_E2; break;
+        } else switch (code) {
+            case BTN_SELECT: in = I_SELECT; break; case BTN_THUMBL: in = I_L3; break;
+            case BTN_TL: in = I_L2; break;      case BTN_TL2: in = I_R2; break;
+            default:
+                if (lay == JCL_VERTICAL) switch (code) {
+                    case BTN_DPAD_UP: in = I_DU; break; case BTN_DPAD_DOWN: in = I_DD; break;
+                    case BTN_DPAD_LEFT: in = I_DL; break; case BTN_DPAD_RIGHT: in = I_DR; break;
+                    case BTN_TR: in = I_L1; break;      case BTN_TR2: in = I_R1; break;
+                } else if (lay == JCL_FLIP) switch (code) {                      /* Schiene oben (im Uhrzeigersinn gedreht) */
+                    case BTN_DPAD_RIGHT: in = I_A; break; case BTN_DPAD_UP: in = I_B; break;
+                    case BTN_DPAD_DOWN: in = I_X; break;  case BTN_DPAD_LEFT: in = I_Y; break;
+                    case BTN_TR2: in = I_L1; break;     case BTN_TR: in = I_R1; break;
+                } else switch (code) {                                           /* horizontal: gegen den Uhrzeigersinn */
+                    case BTN_DPAD_LEFT: in = I_A; break; case BTN_DPAD_DOWN: in = I_B; break;
+                    case BTN_DPAD_UP: in = I_X; break;   case BTN_DPAD_RIGHT: in = I_Y; break;
+                    case BTN_TR: in = I_L1; break;      case BTN_TR2: in = I_R1; break;
+                }
+        }
+    } else {
+        if (m) switch (code) {
+            case BTN_SOUTH: in = cfg.swap_ab ? I_B : I_A; break;  case BTN_EAST: in = cfg.swap_ab ? I_A : I_B; break;
+            case BTN_NORTH: in = cfg.swap_xy ? I_Y : I_X; break;  case BTN_WEST: in = cfg.swap_xy ? I_X : I_Y; break;
+            case BTN_TR: in = I_R1; break;      case BTN_TR2: in = I_R2; break;
+            case BTN_START: in = I_START; break; case BTN_THUMBR: in = I_R3; break; case BTN_MODE: in = I_HOME; break;
+            case BTN_TL: in = I_E3; break;      case BTN_TL2: in = I_E4; break;
+        } else switch (code) {
+            case BTN_START: in = I_START; break; case BTN_THUMBR: in = I_L3; break; case BTN_MODE: in = I_HOME; break;
+            case BTN_TR: in = I_L2; break;      case BTN_TR2: in = I_R2; break;
+            default:
+                if (lay == JCL_VERTICAL) switch (code) {
+                    case BTN_SOUTH: in = I_A; break;  case BTN_EAST: in = I_B; break;
+                    case BTN_WEST: in = I_X; break;   case BTN_NORTH: in = I_Y; break;
+                    case BTN_TL: in = I_L1; break;    case BTN_TL2: in = I_R1; break;
+                } else if (lay == JCL_FLIP) switch (code) {                      /* Schiene oben (gegen den Uhrzeigersinn gedreht) */
+                    case BTN_WEST: in = I_A; break;   case BTN_SOUTH: in = I_B; break;
+                    case BTN_NORTH: in = I_X; break;  case BTN_EAST: in = I_Y; break;
+                    case BTN_TL: in = I_L1; break;    case BTN_TL2: in = I_R1; break;
+                } else switch (code) {                                           /* horizontal: im Uhrzeigersinn */
+                    case BTN_EAST: in = I_A; break;   case BTN_NORTH: in = I_B; break;
+                    case BTN_SOUTH: in = I_X; break;  case BTN_WEST: in = I_Y; break;
+                    case BTN_TL2: in = I_L1; break;   case BTN_TL: in = I_R1; break;
+                }
+        }
+    }
+    if (in >= 0) set_src(t, in, capture, v != 0);       /* Capture als zweite Quelle von Home (src_abs), Home-Taste = src_btn */
+}
+
+/* Stick-Mitte nachfuehren: ruht der Stick ~0,7 s fast regungslos nahe der Mitte, ist DAS die neue Mitte (Drift) */
+static float jc_center(Pad *p, int ax, float v) {
+    int64_t now = clock_ms();
+    if (!p->jc_t0[ax] || now - p->jc_t0[ax] > 900) {
+        if (p->jc_t0[ax] && p->jc_hi[ax] - p->jc_lo[ax] < 0.012f && fabsf((p->jc_hi[ax] + p->jc_lo[ax]) / 2) < 0.15f)
+            p->jc_c[ax] = (p->jc_hi[ax] + p->jc_lo[ax]) / 2;
+        p->jc_t0[ax] = now; p->jc_lo[ax] = p->jc_hi[ax] = v;
+    } else { if (v < p->jc_lo[ax]) p->jc_lo[ax] = v; if (v > p->jc_hi[ax]) p->jc_hi[ax] = v; }
+    return clampf(v - p->jc_c[ax], -1.f, 1.f);
+}
+
+static void jc_event(Pad *p, int type, int code, int value) {
+    if (type == EV_KEY) { jc_btn(p, code, value); return; }
+    if (type != EV_ABS) return;
+    bool left = p->jc == 1;
+    if ((left && (code == ABS_X || code == ABS_Y)) || (!left && (code == ABS_RX || code == ABS_RY))) {
+        float v = norm_axis(p, code, value);
+        int ax = (code == ABS_X || code == ABS_RX) ? 0 : 1;
+        v = jc_center(p, ax, v);
+        if (ax == 0) p->jc_x = v; else p->jc_y = v;
+        jc_stick_apply(p);
+    }
+}
+
+/* Gyro-Zeiger: ein Messwert (Beschleunigung + Gyro) mit der Zeit dt (s) seit dem letzten.
+ * Der Zustand ("oben", Zeigerichtung, Gyro-Ruhewert) wird bei JEDEM Messwert nachgefuehrt - auch ohne gedrueckte Zielen-Taste - und
+ * bleibt damit ueber alle Tastendruecke erhalten (kein Neu-Einschwingen nach dem Loslassen).
+ *  - oben:  per Gyro mitgedreht und langsam an die Schwerkraft angeglichen (Komplementaerfilter): Beschleunigungen beim Bewegen
+ *           verfaelschen es kaum, und es stimmt auch nach schnellen Drehungen sofort.
+ *  - f:     Zeigerichtung = Richtung zum Bildschirm, waagrecht und WELTFEST (wird wie "oben" mit dem Gyro mitgedreht, nur langsam zur
+ *           Joy-Con-Achse nachgezogen, solange diese halbwegs waagrecht liegt). Damit gibt es keinen Sprung, wenn man den Joy-Con ueber 90 Grad
+ *           nach unten kippt (frueher wurde f jedes Mal neu aus der Joy-Con-Achse berechnet und klappte dann um).
+ *  - Gieren = Drehung um "oben", Nicken = Drehung um die waagrechte Achse quer zu f; Rollen faellt dadurch heraus. */
+static void v3_cross(const float *a, const float *b, float *o) { o[0] = a[1] * b[2] - a[2] * b[1]; o[1] = a[2] * b[0] - a[0] * b[2]; o[2] = a[0] * b[1] - a[1] * b[0]; }
+static float v3_dot(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+static float v3_unit(float *v) { float m = sqrtf(v3_dot(v, v)); if (m > 1e-6f) { v[0] /= m; v[1] /= m; v[2] /= m; } return m; }
+static Pad *jc_button_node(const Pad *imu) {                 /* der Joy-Con (Tasten-Knoten) zu diesem IMU */
+    for (int i = 0; i < MAX_PADS; i++)
+        if (pads[i] && pads[i]->jc == imu->jc_side && (!imu->uniq[0] || !pads[i]->uniq[0] || !strcmp(pads[i]->uniq, imu->uniq))) return pads[i];
+    return NULL;
+}
+/* Diagnose-Aufzeichnung (TrafkPad --ctl "gyrolog on"): Rohdaten + Zwischenwerte als CSV, damit sich das Zeigerverhalten nachvollziehen laesst */
+static FILE *gyro_log; static int64_t gyro_log_until;
+#define GYRO_LOG_PATH "/tmp/TrafkPad-gyro.csv"
+static void gyro_log_stop(void) { if (gyro_log) { fclose(gyro_log); gyro_log = NULL; } }
+static bool gyro_log_start(int secs) {
+    gyro_log_stop();
+    gyro_log = fopen(GYRO_LOG_PATH, "w");
+    if (!gyro_log) return false;
+    gyro_log_until = clock_ms() + 1000 * (int64_t)secs;
+    fprintf(gyro_log, "t_ms,aim,rx,ry,rz,bx,by,bz,wx,wy,wz,ax,ay,az,upx,upy,upz,fx,fy,fz,pax,wp,rest,roll,gate,vx,vy,rollx,rolly,rollz,env,rl,yx,yy,yz\n");
+    return true;
+}
+static void gyro_log_row(const Pad *im, const float *w, bool aim, float wp, float rest, float roll) {
+    int64_t now = clock_ms();
+    if (now > gyro_log_until) { gyro_log_stop(); return; }
+    fprintf(gyro_log, "%lld,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%.1f,%.1f,%.2f,%.2f,%.1f,%.1f,%.3f,%.3f,%.3f,%.1f,%.1f,%.3f,%.3f,%.3f\n",
+            (long long)now, aim, im->im_rate[0], im->im_rate[1], im->im_rate[2], im->im_bias[0], im->im_bias[1], im->im_bias[2], w[0], w[1], w[2],
+            im->im_acc[0], im->im_acc[1], im->im_acc[2], im->im_up[0], im->im_up[1], im->im_up[2], im->im_f[0], im->im_f[1], im->im_f[2],
+            im->im_pax, wp, rest, roll, im->im_gate, im->im_vx, im->im_vy, im->im_ax[im->im_pax][0], im->im_ax[im->im_pax][1], im->im_ax[im->im_pax][2], im->im_env, im->im_rl,
+            im->im_yax[0], im->im_yax[1], im->im_yax[2]);
+}
+static const float AX_X_[3] = { 1.f, 0.f, 0.f }, AX_Z_[3] = { 0.f, 0.f, -1.f };
+static void jc_imu_sample(Pad *imu, float dt) {
+    const float DEG = 0.017453293f;
+    Pad *o = jc_button_node(imu);
+    float am = sqrtf(v3_dot(imu->im_acc, imu->im_acc));
+
+    /* Gyro-Ruhewert: Fenster aus 60 Messwerten (~0,3 s). Ist darin alles (fast) ruhig, ist der Mittelwert der Ruhewert. Direkt nach dem
+     * Verbinden (erste Fenster) wird ein grosser Offset grosszuegig uebernommen, danach nur noch kleine Korrekturen. */
+    if (imu->im_wn == 0) for (int k = 0; k < 3; k++) { imu->im_wsum[k] = 0; imu->im_wmin[k] = imu->im_wmax[k] = imu->im_rate[k]; imu->im_amin[k] = imu->im_amax[k] = imu->im_acc[k]; }
+    for (int k = 0; k < 3; k++) {
+        imu->im_wsum[k] += imu->im_rate[k];
+        if (imu->im_rate[k] < imu->im_wmin[k]) imu->im_wmin[k] = imu->im_rate[k];
+        if (imu->im_rate[k] > imu->im_wmax[k]) imu->im_wmax[k] = imu->im_rate[k];
+        if (imu->im_acc[k] < imu->im_amin[k]) imu->im_amin[k] = imu->im_acc[k];
+        if (imu->im_acc[k] > imu->im_amax[k]) imu->im_amax[k] = imu->im_acc[k];
+    }
+    if (++imu->im_wn >= 60) {
+        float sr = 0, sa = 0, dev = 0, mean[3];
+        bool warm = imu->im_cal < 3;
+        for (int k = 0; k < 3; k++) {
+            sr = fmaxf(sr, imu->im_wmax[k] - imu->im_wmin[k]); sa = fmaxf(sa, imu->im_amax[k] - imu->im_amin[k]);
+            mean[k] = imu->im_wsum[k] / (float)imu->im_wn; dev = fmaxf(dev, fabsf(mean[k] - imu->im_bias[k]));
+        }
+        if (sr < (warm ? 4.f : 2.5f) && sa < 0.03f && dev < (warm ? 15.f : 1.5f)) {
+            float kk = warm ? 0.7f : 0.3f;
+            for (int k = 0; k < 3; k++) imu->im_bias[k] += (mean[k] - imu->im_bias[k]) * kk;
+            imu->im_cal++;
+        }
+        imu->im_wn = 0;
+    }
+    float w[3];
+    for (int k = 0; k < 3; k++) w[k] = imu->im_rate[k] - imu->im_bias[k];
+    float wm = sqrtf(v3_dot(w, w));
+
+    /* oben */
+    float *up = imu->im_up;
+    if (!imu->im_ok) {
+        up[0] = up[1] = 0; up[2] = 1.f;
+        if (am > 0.5f) for (int k = 0; k < 3; k++) up[k] = imu->im_acc[k] / am;
+        imu->im_ok = true; imu->im_f_ok = false;
+    } else {
+        float c[3]; v3_cross(w, up, c);                                   /* ein in der Welt feststehender Vektor dreht im Joy-Con-System gegen die Drehung */
+        for (int k = 0; k < 3; k++) up[k] -= c[k] * DEG * dt;
+        v3_unit(up);
+        if (am > 0.8f && am < 1.2f) {                                     /* Schwerkraft ist (fast) die einzige Beschleunigung */
+            float kk = wm < 10.f ? 0.03f : wm < 60.f ? 0.01f : 0.003f;
+            for (int k = 0; k < 3; k++) up[k] += (imu->im_acc[k] / am - up[k]) * kk;
+            v3_unit(up);
+        }
+    }
+    /* Zeigerichtung f */
+    float hx[3] = { 1 - up[0] * up[0], -up[0] * up[1], -up[0] * up[2] };           /* Joy-Con-Achse X ohne den Schwerkraftanteil (flach gehalten, wie eine Fernbedienung) */
+    float hz[3] = { up[2] * up[0], up[2] * up[1], -1 + up[2] * up[2] };            /* -Z ohne den Schwerkraftanteil (aufrecht gehalten, Rueckseite zum Bildschirm) */
+    float nx = sqrtf(v3_dot(hx, hx)), nz = sqrtf(v3_dot(hz, hz));
+    float *cand = nx >= nz ? hx : hz, nc = nx >= nz ? nx : nz;
+    float *f = imu->im_f;
+    if (!imu->im_f_ok) {
+        for (int k = 0; k < 3; k++) f[k] = cand[k];
+        if (v3_unit(f) > 0.05f) { imu->im_f_ok = true; imu->im_pax = nx >= nz ? 0 : 1; imu->im_gate = 1.f; imu->im_gate_hold = 0.f; }
+    } else {
+        float c[3]; v3_cross(w, f, c);
+        for (int k = 0; k < 3; k++) f[k] -= c[k] * DEG * dt;
+        float d = v3_dot(f, up);
+        for (int k = 0; k < 3; k++) f[k] -= d * up[k];                     /* waagrecht halten */
+        if (v3_unit(f) < 0.2f) imu->im_f_ok = false;
+        else if (nc > 0.75f) {                                             /* langsam zur Joy-Con-Achse nachziehen (gleiche Richtung, nie umgeklappt) */
+            float cn[3] = { cand[0] / nc, cand[1] / nc, cand[2] / nc };
+            float dd = v3_dot(cn, f);
+            if (dd < 0) { for (int k = 0; k < 3; k++) cn[k] = -cn[k]; dd = -dd; }
+            if (dd > 0.5f) {
+                float r = fminf(0.5f * dt, 0.2f);
+                for (int k = 0; k < 3; k++) f[k] += (cn[k] - f[k]) * r;
+                v3_unit(f);
+            }
+        }
+    }
+
+    float vx = 0, vy = 0;
+    Pad *t = o ? jc_core(o) : NULL;
+    bool aim = o && g.active && !monitoring() && cfg.jc_gyro && dt > 0.f && imu->im_f_ok;
+    if (aim && o->jcpair && (o->jc == 2) != (cfg.jc_gyro_src == 0)) aim = false;     /* Dual: nur der gewaehlte Joy-Con zeigt */
+    if (aim && cfg.jc_gyro == 1 && (!t->down[cfg.jc_gyro_btn] || t->ignore[cfg.jc_gyro_btn])) aim = false;   /* Hold: Zielen-Taste gehalten */
+    /* Haltung: X flach gehalten (wie eine Fernbedienung) oder -Z aufrecht gehalten (Rueckseite zum Bildschirm), je nachdem, welche Achse besser zu f
+     * passt (mit Traegheit, nur im Ruhigen wechseln). Dazu je Haltung eine Rollachse: die Achse, um die das Handgelenk wirklich dreht. Sie liegt meist
+     * NICHT genau auf der Joy-Con-Achse (der Unterarm sitzt schraeg zum Controller) und wird deshalb aus dem Rollen gelernt. */
+    if (imu->im_ax[0][0] == 0.f && imu->im_ax[0][1] == 0.f && imu->im_ax[0][2] == 0.f) { imu->im_ax[0][0] = 1.f; imu->im_ax[1][2] = -1.f; }
+    if (imu->im_f_ok) {
+        float dxf = fabsf(f[0]), dzf = fabsf(f[2]);
+        if (wm < 30.f && (imu->im_pax == 0 ? dzf > dxf * 1.25f : dxf > dzf * 1.25f)) { imu->im_pax = !imu->im_pax; imu->im_yax[0] = imu->im_yax[1] = imu->im_yax[2] = 0; }
+    }
+    float *ra = imu->im_ax[imu->im_pax];                                   /* Rollachse (zeigt zum Bildschirm) */
+    float g_wp = 0, g_rest = 0, g_r = 0;
+    if (imu->im_f_ok) {
+        float wp = v3_dot(w, ra), wr[3] = { w[0] - wp * ra[0], w[1] - wp * ra[1], w[2] - wp * ra[2] };
+        float rest = sqrtf(v3_dot(wr, wr)), a = fabsf(wp);
+        /* Waagerechte Bezugsachse (Gieren): "oben" der Welt, soweit es quer zur Rollachse liegt. Zeigt der Joy-Con fast senkrecht, wird es unscharf:
+         * dann bleibt die Achse im Joy-Con-System stehen (lokales Gieren) und springt nie um, auch nicht beim Kippen ueber 90 Grad. */
+        float u1[3], da = v3_dot(up, ra); for (int k = 0; k < 3; k++) u1[k] = up[k] - da * ra[k];
+        float nu = sqrtf(v3_dot(u1, u1)), hold[3], gw = 0.f;
+        float *ya = imu->im_yax, dy = v3_dot(ya, ra);
+        for (int k = 0; k < 3; k++) hold[k] = ya[k] - dy * ra[k];
+        if (v3_unit(hold) < 0.3f) {                                        /* noch keine Achse: "oben" der Welt, sonst die Joy-Con-Achse quer zur Rollachse (Z flach, X aufrecht) */
+            if (nu > 0.3f) for (int k = 0; k < 3; k++) hold[k] = u1[k] / nu;
+            else {
+                static const float ZP[3] = { 0.f, 0.f, 1.f }, XP[3] = { 1.f, 0.f, 0.f };
+                const float *ref = imu->im_pax ? XP : ZP; float dr = v3_dot(ref, ra);
+                for (int k = 0; k < 3; k++) hold[k] = ref[k] - dr * ra[k];
+                v3_unit(hold);
+            }
+        }
+        float y[3] = { hold[0], hold[1], hold[2] };
+        if (nu > 0.3f) {
+            float cand[3] = { u1[0] / nu, u1[1] / nu, u1[2] / nu };
+            if (v3_dot(cand, hold) < 0.f) { cand[0] = -cand[0]; cand[1] = -cand[1]; cand[2] = -cand[2]; }
+            gw = clampf((nu - 0.3f) / 0.3f, 0.f, 1.f);
+            for (int k = 0; k < 3; k++) y[k] = gw * cand[k] + (1.f - gw) * hold[k];
+            v3_unit(y);
+        }
+        for (int k = 0; k < 3; k++) ya[k] = y[k];
+        float gain = gw / fmaxf(nu, 0.7f) + (1.f - gw);                    /* Drehrate des Strahls um die Senkrechte (Azimut) statt Drehrate um die Senkrechte */
+        /* Rollen lernen: schnelle Drehung um eine Achse nahe der Rollachse (und kaum etwas anderes) zieht die Rollachse langsam dorthin */
+        if (cfg.jc_roll_learn && cfg.jc_roll_gate > 0.f && a > 60.f && rest < a * tanf(cfg.jc_roll_angle * DEG) && nu > 0.5f && gw > 0.f) {
+            float sg = wp >= 0.f ? 1.f : -1.f, eta = fminf(0.004f * dt / 0.005f, 0.05f);
+            const float *def = imu->im_pax ? AX_Z_ : AX_X_;
+            float n[3];
+            for (int k = 0; k < 3; k++) n[k] = ra[k] + (sg * w[k] / sqrtf(a * a + rest * rest) - ra[k]) * eta;
+            v3_unit(n);
+            if (v3_dot(n, def) > cosf(50.f * DEG)) for (int k = 0; k < 3; k++) ra[k] = n[k];     /* nie weiter als 50 Grad von der Joy-Con-Achse weg */
+        }
+        if (aim) {
+            float yaw = v3_dot(w, y) * gain, pb[3];
+            v3_cross(y, ra, pb);                                           /* waagrechte Querachse: Nicken = Drehung darum (Spitze runter = positiv) */
+            float pitch = v3_dot(w, pb);
+            if (cfg.jc_roll_gate > 0.f) {
+                /* Roll-Sperre: Drehung um die Rollachse (Handgelenk drehen) bewegt den Zeiger nicht: sie steckt weder in yaw noch in pitch (beide Achsen liegen
+                 * quer dazu). Bleibt beim Rollen trotzdem Restdrehung um andere Achsen uebrig (das Handgelenk ist nie ganz sauber), wird die Zeigerbewegung
+                 * zusaetzlich weich gesperrt, solange schnell gerollt wird: Huellkurve der Rollrate, damit die Sperre beim Richtungswechsel nicht aufgeht. */
+                float G = cfg.jc_roll_gate;
+                imu->im_env = fmaxf(a, imu->im_env * expf(-dt / 0.12f));
+                imu->im_rl += (rest - imu->im_rl) * (1.f - expf(-dt / 0.06f));
+                float r = 0.f;
+                if (imu->im_env > G) {
+                    float r0 = tanf(cfg.jc_roll_angle * DEG), r1 = r0 * 1.6f, rho = imu->im_rl / imu->im_env;
+                    r = clampf((imu->im_env - G) / (0.5f * G), 0.f, 1.f) * clampf((r1 - rho) / (r1 - r0), 0.f, 1.f) * clampf((nu - 0.4f) / 0.2f, 0.f, 1.f);
+                }
+                if (1.f - r < imu->im_gate) imu->im_gate = 1.f - r;           /* zu: sofort */
+                else if (imu->im_gate_hold <= 0.f) imu->im_gate += (1.f - r - imu->im_gate) * (1.f - expf(-dt / 0.05f));   /* auf: weich */
+                if (r > 0.3f) imu->im_gate_hold = 0.05f;
+                else if (imu->im_gate_hold > 0.f) imu->im_gate_hold -= dt;
+                g_r = r;
+            } else imu->im_gate = 1.f;
+            g_wp = wp; g_rest = rest;
+            if (fabsf(yaw) < 0.4f) yaw = 0;
+            if (fabsf(pitch) < 0.4f) pitch = 0;
+            vx = (cfg.jc_gyro_flip_x ? 1.f : -1.f) * yaw * cfg.jc_gyro_sens * imu->im_gate;           /* Pixel pro Sekunde */
+            vy = (cfg.jc_gyro_flip_y ? -1.f : 1.f) * pitch * cfg.jc_gyro_sens * imu->im_gate;
+        } else { imu->im_gate = 1.f; imu->im_gate_hold = 0.f; imu->im_env = imu->im_rl = 0.f; }
+    }
+    /* leicht glaetten (die 3 Messwerte eines Berichts kommen auf einmal), danach gibt der Tick gleichmaessig aus */
+    imu->im_vx += (vx - imu->im_vx) * 0.6f;
+    imu->im_vy += (vy - imu->im_vy) * 0.6f;
+    if (fabsf(imu->im_vx) < 0.01f) imu->im_vx = 0;
+    if (fabsf(imu->im_vy) < 0.01f) imu->im_vy = 0;
+    if (aim && t) t->jc_aim_move += hypotf(imu->im_vx, imu->im_vy) * dt;
+    imu->im_live = clock_ms() + 60;                              /* ohne neue Daten stoppt der Zeiger nach 60 ms */
+    if (imu->im_vx != 0 || imu->im_vy != 0) jc_live_until = imu->im_live;
+    if (gyro_log) gyro_log_row(imu, w, aim, g_wp, g_rest, g_r);
 }
 
 /* ─────────────────────────────── Wiimote ───────────────────────────────
@@ -1408,7 +1968,6 @@ static void ir_poll(void) {
 }
 
 /* ─────────────────────────── Tick: Maus, Scrollen, Timer ─────────────────────────── */
-static float acc_x, acc_y, acc_sx, acc_sy;
 static int notch_x, notch_y;
 static int64_t last_tick;
 
@@ -1444,7 +2003,7 @@ static bool tick(int64_t now) {
         }
         for (int i = 0; i < I_COUNT; i++)
             if (p->pending[i]) {
-                if (now >= p->pending_at[i]) { p->pending[i] = false; press_action(p, i); }
+                if (now >= p->pending_at[i]) { p->pending[i] = false; press_action_l(p, i, p->pending_lay[i]); }
                 else need = true;
             }
         if (p->combo_armed) {
@@ -1463,6 +2022,14 @@ static bool tick(int64_t now) {
                 wii_mode_toggle(); rumble(p, 120);
             } else need = true;
         }
+        if (p->jc == 3 && p->im_live > now && (p->im_vx != 0 || p->im_vy != 0)) {   /* Gyro-Zeiger: gleichmaessig ausgeben */
+            if (g.active && !monitoring()) {
+                acc_x += p->im_vx * dt; acc_y += p->im_vy * dt;
+                Pad *jo = jc_button_node(p), *jt = jo ? jc_core(jo) : NULL;
+                if (jt) { jt->jc_aim_dx += p->im_vx * dt; jt->jc_aim_dy += p->im_vy * dt; }
+            }
+            need = true;
+        }
         if (g.active)                              /* Scroll-Aktionen (Mapping): laufen solange die Taste gehalten wird */
             for (int i = 0; i < I_COUNT; i++)
                 if (p->held_valid[i] && p->held[i].kind == 3) {
@@ -1478,7 +2045,7 @@ static bool tick(int64_t now) {
         float ux = mx(p) / mag, uy = my(p) / mag;
         int smode = layer_on(p) ? cfg.stick_home : cfg.stick_base;
         if (smode == 0) continue;
-        if (layer_on(p) && !p->wii && p->down[cfg.shift_in] && map_home[cfg.shift_in].kind == 0) continue;   /* Shift-Ebene (Home + R3): Zeigerstick unbelegt */
+        if (layer_on(p) && !p->wii && p->down[SHIFT_IN] && map_home[SHIFT_IN].kind == 0) continue;   /* Shift-Ebene (Home + R3): Zeigerstick unbelegt */
         if (smode == 2) {                      /* Scrollen */
             float sp = cfg.scroll_speed * s * dt;
             acc_sx += ux * sp * (cfg.scroll_invert ? -1.f : 1.f);
@@ -1504,6 +2071,7 @@ static bool tick(int64_t now) {
     ir_poll();
     ir_emit(dt);
     if (ir.vis && (g.active || g.gpad) && cfg.wii_pointer) need = true;
+    if (jc_live_until > now) need = true;
     return need;
 }
 
@@ -1565,6 +2133,7 @@ static bool need_tick(void) {
         if (p->combo_armed || p->mcombo_armed || p->home_rel_pending || (g.active && rstick_live(p))) return true;
         for (int i = 0; i < I_COUNT; i++) if (g.active && p->held_valid[i] && p->held[i].kind == 3) return true;
         if (p->wii == 3 && (ir.dirty || (ir.vis && (g.active || g.gpad) && cfg.wii_pointer))) return true;
+        if (p->jc == 3 && jc_live_until > clock_ms()) return true;
         for (int i = 0; i < I_COUNT; i++) if (p->pending[i]) return true;
     }
     return false;
@@ -1579,6 +2148,7 @@ static void pad_close(Pad *p) {
     if (p->dev) libevdev_free(p->dev);
     if (p->fd >= 0) close(p->fd);
     for (int i = 0; i < MAX_PADS; i++) if (pads[i] == p) pads[i] = NULL;
+    if (p->jc == 1 || p->jc == 2) { p->jc = 0; jc_refresh(); }      /* der Partner wird wieder zum Einzel-Pad */
     logf_("Pad entfernt: %s", p->name);
     free(p);
 }
@@ -1600,14 +2170,22 @@ static void pad_try_open(const char *path) {
     if (nm && !strcmp(nm, "Nintendo Wii Remote") && libevdev_has_event_code(dev, EV_KEY, BTN_1)) wk = 1;
     else if (nm && !strcmp(nm, "Nintendo Wii Remote Nunchuk")) wk = 2;
     else if (nm && !strcmp(nm, "Nintendo Wii Remote IR")) wk = 3;
-    bool is_pad = wk || (libevdev_has_event_code(dev, EV_KEY, BTN_SOUTH) && libevdev_has_event_code(dev, EV_ABS, ABS_X)
+    int jk = 0, jside = 0;                    /* Joy-Con: 1 L, 2 R, 3 IMU (jside = zu welchem) */
+    if (nm && strcasestr(nm, "Joy-Con")) {
+        bool imu = strcasestr(nm, "(IMU)") != NULL;
+        if (strstr(nm, "(L)") || strcasestr(nm, "Left")) jside = 1;
+        else if (strstr(nm, "(R)") || strcasestr(nm, "Right")) jside = 2;
+        if (!jside && !imu) jside = libevdev_has_event_code(dev, EV_KEY, BTN_DPAD_UP) ? 1 : libevdev_has_event_code(dev, EV_KEY, BTN_SOUTH) ? 2 : 0;
+        if (jside) jk = imu ? 3 : jside;
+    }
+    bool is_pad = wk || jk || (libevdev_has_event_code(dev, EV_KEY, BTN_SOUTH) && libevdev_has_event_code(dev, EV_ABS, ABS_X)
                   && !libevdev_has_event_type(dev, EV_REL) && strncmp(nm ? nm : "", "TrafkPad", 8) != 0);
     if (!is_pad) { libevdev_free(dev); close(fd); return; }
     int slot = -1;
     for (int i = 0; i < MAX_PADS; i++) if (!pads[i]) { slot = i; break; }
     if (slot < 0) { libevdev_free(dev); close(fd); return; }
     Pad *p = calloc(1, sizeof *p);
-    p->fd = fd; p->dev = dev; p->ff_id = -1; p->wii = wk;
+    p->fd = fd; p->dev = dev; p->ff_id = -1; p->wii = wk; p->jc = jk; p->jc_side = jk == 3 ? jside : 0;
     { const char *u = libevdev_get_uniq(dev); if (u) snprintf(p->uniq, sizeof p->uniq, "%s", u); }
     if (wk == 3) {      /* Kernel-Fuzz (2) wuerde den Zeiger in groben Stufen ruckeln lassen */
         for (int c = ABS_HAT0X; c <= ABS_HAT3Y; c++) {
@@ -1625,7 +2203,7 @@ static void pad_try_open(const char *path) {
         if (a) p->ai[c] = *a;
     }
     p->ff_ok = libevdev_has_event_code(dev, EV_FF, FF_RUMBLE) && fcntl(fd, F_GETFL) >= 0;
-    if (!wk) {                                  /* Zusatztasten: alles, was das Pad kann und wir nicht kennen */
+    if (!wk && !jk) {                           /* Zusatztasten: alles, was das Pad kann und wir nicht kennen */
         for (int c = BTN_MISC; c < KEY_MAX && p->nextra < NEXTRA; c++) {
             if (!libevdev_has_event_code(dev, EV_KEY, c)) continue;
             switch (c) {
@@ -1658,16 +2236,24 @@ static void pad_try_open(const char *path) {
         if (cfg.ov_r2 != -2) p->ax[3] = cfg.ov_r2;
     }
     pads[slot] = p;
-    for (size_t k = 0; !wk && k < sizeof btns / sizeof *btns; k++)
+    if (jk == 1 || jk == 2) {
+        static const int jbtns[] = { BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_TL, BTN_TR, BTN_TL2, BTN_TR2, BTN_SELECT, BTN_START,
+            BTN_MODE, BTN_THUMBL, BTN_THUMBR, BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT, BTN_Z };
+        for (size_t k = 0; k < sizeof jbtns / sizeof *jbtns; k++)
+            if (libevdev_has_event_code(dev, EV_KEY, jbtns[k]) && libevdev_get_event_value(dev, EV_KEY, jbtns[k])) jc_btn(p, jbtns[k], 1);
+        jc_refresh();
+    }
+    if (jk == 3) for (int c = 0; c < 6; c++) p->im_rate[c % 3] = 0;
+    for (size_t k = 0; !wk && !jk && k < sizeof btns / sizeof *btns; k++)
         if (libevdev_has_event_code(dev, EV_KEY, btns[k]))
             pad_event(p, EV_KEY, btns[k], libevdev_get_event_value(dev, EV_KEY, btns[k]));
-    for (size_t k = 0; !wk && k < sizeof axes / sizeof *axes; k++)
+    for (size_t k = 0; !wk && !jk && k < sizeof axes / sizeof *axes; k++)
         if (libevdev_has_event_code(dev, EV_ABS, axes[k]))
             pad_event(p, EV_ABS, axes[k], libevdev_get_event_value(dev, EV_ABS, axes[k]));
     struct epoll_event ee = { .events = EPOLLIN, .data.ptr = p };
     epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ee);
     logf_("Pad gefunden: %s (%s)%s%s%s%s", p->name, path, p->ff_ok ? " [rumble]" : "", wk && p->uniq[0] ? " " : "", wk ? p->uniq : "",
-          wk == 1 ? " [Wiimote]" : wk == 2 ? " [Nunchuk]" : wk == 3 ? " [IR-Zeiger]" : "");
+          wk == 1 ? " [Wiimote]" : wk == 2 ? " [Nunchuk]" : wk == 3 ? " [IR-Zeiger]" : jk == 1 ? " [Joy-Con L]" : jk == 2 ? " [Joy-Con R]" : jk == 3 ? " [Joy-Con IMU]" : "");
     logf_("  rechter Stick: X=%s Y=%s | L2-Achse=%s R2-Achse=%s | Home-Taste=%s",
           p->ax[0] < 0 ? "-" : libevdev_event_code_get_name(EV_ABS, p->ax[0]),
           p->ax[1] < 0 ? "-" : libevdev_event_code_get_name(EV_ABS, p->ax[1]),
@@ -1710,15 +2296,38 @@ static void pad_read(Pad *p) {
     int rc;
     do {
         rc = libevdev_next_event(p->dev, flags, &ev);
-        if (rc == LIBEVDEV_READ_STATUS_SYNC) flags = LIBEVDEV_READ_FLAG_SYNC;
-        else if (rc == LIBEVDEV_READ_STATUS_SUCCESS) {
-            flags = LIBEVDEV_READ_FLAG_NORMAL;
+        /* Nach einem Ueberlauf (SYN_DROPPED) liefert libevdev im SYNC-Modus die verpassten Aenderungen (Taste los, Stick zurueck ...) als
+         * Ereignisse nach. Die muessen GENAUSO verarbeitet werden - sonst bleiben Tasten/Ebenen haengen. */
+        if (rc == LIBEVDEV_READ_STATUS_SYNC && flags != LIBEVDEV_READ_FLAG_SYNC) {
+            flags = LIBEVDEV_READ_FLAG_SYNC;
+            if (cfg.debug) logf_("SYN_DROPPED bei %s - Zustand wird nachgeholt", p->name);
+            continue;                                   /* dieses Ereignis ist das SYN_DROPPED selbst */
+        }
+        if (rc == LIBEVDEV_READ_STATUS_SYNC || rc == LIBEVDEV_READ_STATUS_SUCCESS) {
+            if (rc == LIBEVDEV_READ_STATUS_SUCCESS) flags = LIBEVDEV_READ_FLAG_NORMAL;
             if (p->wii) {
                 if (p->wii == 1 && ev.type == EV_KEY) wii_button(p, ev.code, ev.value);
                 else if (p->wii == 2) wii_nunchuk(p, ev.type, ev.code, ev.value);
                 else if (p->wii == 3 && ev.type == EV_SYN && ev.code == SYN_REPORT) { if (wii_ir_primary(p)) { ir.pad = p; ir.dirty = true; } }
                 if (cfg.debug && p->wii != 3 && (ev.type == EV_KEY || ev.type == EV_ABS))
                     logf_("WII%d %s = %d", p->wii, libevdev_event_code_get_name(ev.type, ev.code) ? libevdev_event_code_get_name(ev.type, ev.code) : "?", ev.value);
+            } else if (p->jc == 3) {
+                if (ev.type == EV_ABS) {
+                    float res = p->ai[ev.code < 64 ? ev.code : 0].resolution > 0 ? (float)p->ai[ev.code < 64 ? ev.code : 0].resolution : (ev.code >= ABS_RX ? 14247.f : 4096.f);
+                    if (ev.code <= ABS_Z) p->im_acc[ev.code - ABS_X] = (float)ev.value / res;
+                    else if (ev.code >= ABS_RX && ev.code <= ABS_RZ) p->im_rate[ev.code - ABS_RX] = (float)ev.value / res;
+                } else if (ev.type == EV_MSC && ev.code == MSC_TIMESTAMP) p->im_ts_new = ev.value;
+                else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
+                    float dt = p->im_ts && p->im_ts_new > p->im_ts ? (float)(p->im_ts_new - p->im_ts) / 1e6f : 0.005f;
+                    if (dt > 0.1f) dt = 0.005f;
+                    p->im_ts = p->im_ts_new;
+                    jc_imu_sample(p, dt);
+                    if (jc_live_until > clock_ms()) update_tick();
+                }
+            } else if (p->jc) {
+                if (cfg.debug && (ev.type == EV_KEY || ev.type == EV_ABS))
+                    logf_("JC%d %s = %d", p->jc, libevdev_event_code_get_name(ev.type, ev.code) ? libevdev_event_code_get_name(ev.type, ev.code) : "?", ev.value);
+                jc_event(p, ev.type, ev.code, ev.value);
             } else if (ev.type == EV_KEY || ev.type == EV_ABS) {
                 if (cfg.debug) {
                     const char *cn = libevdev_event_code_get_name(ev.type, ev.code);
@@ -1830,7 +2439,7 @@ static void handle_cmd(int c) {
     ssize_t n = read(c, buf, sizeof buf - 1);
     if (n <= 0) return;
     while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ')) buf[--n] = 0;
-    char reply[160];
+    char reply[256];
     bool was_enabled = cfg.enabled;
     if (!strcmp(buf, "toggle") || !strcmp(buf, "cycle")) { if (cfg.enabled) set_mode(mode_next(cur_mode()), true); snprintf(reply, sizeof reply, "ok %s", mode_name(cur_mode())); }
     else if (!strcmp(buf, "on"))  { if (cfg.enabled) set_mode(MODE_KEYBOARD, true);  snprintf(reply, sizeof reply, "ok on"); }
@@ -1843,6 +2452,7 @@ static void handle_cmd(int c) {
     }
     else if (!strcmp(buf, "reload")) {
         cfg_load();
+        jc_refresh();                            /* Einzel/Dual-Einstellung gilt sofort */
         wii_mode_rt = -1;                        /* geaenderte Einstellung gilt sofort */
         if (!cfg.enabled) apply_enabled(false);
         else if (!was_enabled) { apply_enabled(false); set_active(cfg.start_active, false); }
@@ -1851,10 +2461,23 @@ static void handle_cmd(int c) {
         char big[12288]; size_t l = dump_maps(big, sizeof big);
         (void)!write(c, big, l);
         return;
+    } else if (!strncmp(buf, "jc ", 3)) {         /* Joy-Con: jc single|dual|toggle */
+        const char *w = buf + 3;
+        if (!strcmp(w, "toggle")) cfg.jc_dual = !cfg.jc_dual;
+        else if (!strcmp(w, "single")) cfg.jc_dual = false;
+        else if (!strcmp(w, "dual")) cfg.jc_dual = true;
+        else { snprintf(reply, sizeof reply, "error jc single|dual|toggle"); goto jc_done; }
+        jc_refresh();
+        snprintf(reply, sizeof reply, "ok %s", cfg.jc_dual ? "dual" : "single");
+        jc_done:;
     } else if (!strcmp(buf, "extras")) {          /* Zusatztasten des ersten Gamepads: "E1=BTN_C E2=..." */
         char ex[400]; size_t l = 0; ex[0] = 0;
         for (int i = 0; i < MAX_PADS && !l; i++) {
-            if (!pads[i] || pads[i]->wii || !pads[i]->nextra) continue;
+            if (pads[i] && pads[i]->jc == 1 && pads[i]->jcpair) {      /* verschmolzene Joy-Cons: feste Namen */
+                l = (size_t)snprintf(ex, sizeof ex, "E1=SL(L) E2=SR(L) E3=SL(R) E4=SR(R)");
+                break;
+            }
+            if (!pads[i] || pads[i]->wii || pads[i]->jc || !pads[i]->nextra) continue;
             for (int k = 0; k < pads[i]->nextra; k++) {
                 const char *nm = libevdev_event_code_get_name(EV_KEY, (unsigned)pads[i]->extra[k]);
                 l += (size_t)snprintf(ex + l, sizeof ex - l, "%sE%d=%s", k ? " " : "", k + 1, nm ? nm : "?");
@@ -1873,14 +2496,36 @@ static void handle_cmd(int c) {
         char pr[400]; pressed_str(pr, sizeof pr);
         (void)!write(c, pr, strlen(pr));
         return;
+    } else if (!strcmp(buf, "outputs")) {          /* Diagnose: was ist nach aussen gerade gedrueckt (haengende Tasten?) */
+        char o[300]; size_t l = (size_t)snprintf(o, sizeof o, "mode=%s keys=", mode_name(cur_mode()));
+        bool any = false;
+        for (int k = 1; k < KEYS_USED && l < sizeof o - 24; k++) if (kref[k] > 0) { l += (size_t)snprintf(o + l, sizeof o - l, "%s%d", any ? "," : "", k); any = true; }
+        if (!any) l += (size_t)snprintf(o + l, sizeof o - l, "-");
+        l += (size_t)snprintf(o + l, sizeof o - l, " btns=%d%d%d", bref[0] > 0, bref[1] > 0, bref[2] > 0);
+        int fx = outputs_audit();
+        snprintf(o + l, sizeof o - l, " audit_fixed=%d", fx);
+        (void)!write(c, o, strlen(o));
+        return;
+    } else if (!strncmp(buf, "gyrolog", 7)) {      /* Diagnose: Gyro-Rohdaten als CSV aufzeichnen (60 s), "gyrolog off" beendet */
+        const char *w = buf + 7;
+        while (*w == ' ') w++;
+        if (!strcmp(w, "off")) { gyro_log_stop(); snprintf(reply, sizeof reply, "ok " GYRO_LOG_PATH); }
+        else if (!*w || !strcmp(w, "on")) snprintf(reply, sizeof reply, gyro_log_start(60) ? "ok " GYRO_LOG_PATH : "error Datei nicht schreibbar");
+        else snprintf(reply, sizeof reply, "error gyrolog on|off");
     } else if (!strcmp(buf, "detect start")) { detect_on = true; detect_name[0] = 0; snprintf(reply, sizeof reply, "ok");
     } else if (!strcmp(buf, "detect stop")) { detect_on = false; snprintf(reply, sizeof reply, "ok");
     } else if (!strcmp(buf, "detect")) { snprintf(reply, sizeof reply, "%s", detect_name[0] ? detect_name : (detect_on ? "waiting" : "-")); if (detect_name[0]) detect_name[0] = 0;
     } else if (!strcmp(buf, "status")) {
-        int np = 0, ng = 0, nw = 0, ne = 0;
-        for (int i = 0; i < MAX_PADS; i++) if (pads[i]) { np++; if (pads[i]->wii == 0) { ng++; if (pads[i]->nextra > ne) ne = pads[i]->nextra; } else if (pads[i]->wii == 1) nw++; }
+        int np = 0, ng = 0, nw = 0, ne = 0, nj = 0, jm = 0;
+        for (int i = 0; i < MAX_PADS; i++) if (pads[i]) {
+            np++;
+            if (pads[i]->jc == 1 || pads[i]->jc == 2) { nj++; if (pads[i]->jcpair) jm = 1; ng++; if (pads[i]->jcpair && ne < 4) ne = 4; }
+            else if (pads[i]->jc == 3) { /* IMU zaehlt nicht */ }
+            else if (pads[i]->wii == 0) { ng++; if (pads[i]->nextra > ne) ne = pads[i]->nextra; }
+            else if (pads[i]->wii == 1) nw++;
+        }
         static const char *wm[] = { "abs", "rel", "joy" };
-        snprintf(reply, sizeof reply, "%s pads=%d gpads=%d wiis=%d ebtn=%d enabled=%d proto=%d wii=%s mode=%s", g.active ? "on" : "off", np, ng, nw, ne, cfg.enabled, PAD_PROTO, wm[wii_mode_eff()], mode_name(cur_mode()));
+        snprintf(reply, sizeof reply, "%s pads=%d gpads=%d wiis=%d ebtn=%d enabled=%d proto=%d wii=%s mode=%s jc=%s jcs=%d jcm=%d", g.active ? "on" : "off", np, ng, nw, ne, cfg.enabled, PAD_PROTO, wm[wii_mode_eff()], mode_name(cur_mode()), cfg.jc_dual ? "dual" : "single", nj, jm);
     } else if (!strncmp(buf, "wii-mode", 8)) {
         const char *w = buf + 8;
         while (*w == ' ') w++;
@@ -1984,9 +2629,11 @@ int main(int argc, char **argv) {
     logf_("gestartet (enabled=%d, aktiv=%d)", cfg.enabled, g.active);
 
     bool run = true;
+    int64_t audit_at = 0;
     while (run) {
         if (hyprfd < 0 && hypr_wanted() && clock_ms() >= hypr_retry_at) hypr_connect();
         int timeout = rescan_at ? 300 : (hyprfd < 0 && hypr_wanted() ? 5000 : -1);
+        if (outputs_held() && (timeout < 0 || timeout > 600)) timeout = 600;        /* solange etwas gedrueckt ist: regelmaessig nachpruefen */
         struct epoll_event evs[16];
         int n = epoll_wait(epfd, evs, 16, timeout);
         if (n < 0 && errno != EINTR) break;
@@ -2021,6 +2668,7 @@ int main(int argc, char **argv) {
             }
         }
         if (rescan_at && clock_ms() >= rescan_at) { rescan_at = 0; if (cfg.enabled) scan_pads(); }
+        if (outputs_held() && clock_ms() >= audit_at) { audit_at = clock_ms() + 600; outputs_audit(); }
         update_tick();
     }
     hypr_close();
@@ -2047,6 +2695,33 @@ static Pad *mk(void) {
     p->ai[ABS_Z].minimum = 0; p->ai[ABS_Z].maximum = 255;
     p->ai[ABS_RZ].minimum = 0; p->ai[ABS_RZ].maximum = 255;
     return p;
+}
+typedef struct { float m[3][3]; } Mat;                 /* Joy-Con -> Welt (Spalten = Joy-Con-Achsen in Weltkoordinaten; Welt: x zum Bildschirm, y links, z oben) */
+static Mat mat_id(void) { Mat r; memset(&r, 0, sizeof r); r.m[0][0] = r.m[1][1] = r.m[2][2] = 1.f; return r; }
+static void sim_rot(Mat *R, const float wb[3], float dt) {           /* R = R * (I + [wb x] dt), danach wieder orthonormal */
+    float k = 0.017453293f * dt, S[3][3] = { { 0, -wb[2] * k, wb[1] * k }, { wb[2] * k, 0, -wb[0] * k }, { -wb[1] * k, wb[0] * k, 0 } };
+    Mat n;
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { n.m[i][j] = R->m[i][j]; for (int q = 0; q < 3; q++) n.m[i][j] += R->m[i][q] * S[q][j]; }
+    for (int j = 0; j < 3; j++) {                                        /* Gram-Schmidt auf den Spalten */
+        for (int q = 0; q < j; q++) { float d = 0; for (int i = 0; i < 3; i++) d += n.m[i][j] * n.m[i][q]; for (int i = 0; i < 3; i++) n.m[i][j] -= d * n.m[i][q]; }
+        float m = sqrtf(n.m[0][j] * n.m[0][j] + n.m[1][j] * n.m[1][j] + n.m[2][j] * n.m[2][j]);
+        for (int i = 0; i < 3; i++) n.m[i][j] /= m;
+    }
+    *R = n;
+}
+static void sim_feed_body(Pad *im, Mat *R, const float wb[3], int n) {       /* Drehrate im Joy-Con-System (Grad/s) */
+    for (int k = 0; k < n; k++) {
+        sim_rot(R, wb, 0.005f);
+        for (int q = 0; q < 3; q++) { im->im_rate[q] = wb[q]; im->im_acc[q] = R->m[2][q]; }   /* Beschleunigung = "oben" im Joy-Con-System (1 G) = 3. Zeile */
+        jc_imu_sample(im, 0.005f);
+    }
+}
+static void sim_feed_world(Pad *im, Mat *R, const float ww[3], int n) {      /* Drehrate in Weltachsen (Grad/s) */
+    for (int k = 0; k < n; k++) {
+        float wb[3];
+        for (int q = 0; q < 3; q++) wb[q] = R->m[0][q] * ww[0] + R->m[1][q] * ww[1] + R->m[2][q] * ww[2];
+        sim_feed_body(im, R, wb, 1);
+    }
 }
 int main(void) {
     clock_ms = fake_clock;
@@ -2086,7 +2761,7 @@ int main(void) {
     /* Home-Ebene */
     clear();
     pad_event(p, EV_KEY, BTN_MODE, 1);
-    pad_event(p, EV_ABS, ABS_HAT0Y, -1); CHECK(has("K189=1"), "Home+Dpad hoch = F19 Pin(%d) '%s'", KEY_F19, rec);
+    pad_event(p, EV_ABS, ABS_HAT0Y, -1); adv(80); CHECK(has("K189=1"), "Home+Dpad hoch = F19 Pin(%d) '%s'", KEY_F19, rec);
     pad_event(p, EV_KEY, BTN_MODE, 0);   /* Home vor Dpad losgelassen */
     pad_event(p, EV_ABS, ABS_HAT0Y, 0);  CHECK(has("K189=0"), "F19 wird trotzdem losgelassen (kein haengender Key) '%s'", rec);
     clear();
@@ -2096,23 +2771,19 @@ int main(void) {
     pad_event(p, EV_KEY, BTN_MODE, 0);
     clear();
     pad_event(p, EV_KEY, BTN_MODE, 1);
-    pad_event(p, EV_ABS, ABS_X, 30000);  CHECK(has("K29=1 K186=1"), "Home+Stick rechts = Ctrl+F16 '%s'", rec);
+    pad_event(p, EV_ABS, ABS_X, 30000);  adv(80); CHECK(has("K29=1 K186=1"), "Home+Stick rechts = Ctrl+F16 '%s'", rec);
     pad_event(p, EV_ABS, ABS_X, 0);      pad_event(p, EV_KEY, BTN_MODE, 0);
     CHECK(kref[KEY_LEFTCTRL] == 0 && kref[KEY_F16] == 0, "nichts haengt");
     clear();
     pad_event(p, EV_KEY, BTN_MODE, 1); pad_event(p, EV_KEY, BTN_THUMBR, 1);
-    pad_event(p, EV_ABS, ABS_HAT0Y, 1);  CHECK(has("K42=1 K188=1") && !has("K42=1 K188=1 K42"), "Shift-Ebene: Home+R3+Dpad runter = Shift+F18 (alle verstecken) '%s'", rec);
+    pad_event(p, EV_ABS, ABS_HAT0Y, 1);  adv(80); CHECK(has("K42=1 K188=1") && !has("K42=1 K188=1 K42"), "Shift-Ebene: Home+R3+Dpad runter = Shift+F18 (alle verstecken) '%s'", rec);
     pad_event(p, EV_ABS, ABS_HAT0Y, 0);  pad_event(p, EV_KEY, BTN_THUMBR, 0); pad_event(p, EV_KEY, BTN_MODE, 0);
     CHECK(kref[KEY_LEFTSHIFT] == 0 && kref[KEY_F18] == 0, "Shift-Ebene: nichts haengt");
-    {   /* Shift-Taste umstellbar: L3 */
+    {   /* Shift-Ebene liegt fest auf R3: der alte Schluessel shift_btn = L3 wird ignoriert, Home + L3 ist KEINE Shift-Ebene mehr */
         cfg_apply_kv("shift_btn", "L3");
         clear(); pad_event(p, EV_KEY, BTN_MODE, 1); pad_event(p, EV_KEY, BTN_THUMBL, 1);
-        pad_event(p, EV_ABS, ABS_HAT0Y, 1);  CHECK(has("K42=1 K188=1"), "Shift-Ebene mit shift_btn=L3 '%s'", rec);
-        pad_event(p, EV_ABS, ABS_HAT0Y, 0);  pad_event(p, EV_KEY, BTN_THUMBL, 0); pad_event(p, EV_KEY, BTN_MODE, 0);
-        cfg_apply_kv("shift_btn", "R3");
-        clear(); pad_event(p, EV_KEY, BTN_MODE, 1); pad_event(p, EV_KEY, BTN_THUMBL, 1);
-        pad_event(p, EV_ABS, ABS_HAT0Y, 1);  CHECK(!has("K42=1"), "mit shift_btn=R3 ist L3 keine Shift-Taste '%s'", rec);
-        pad_event(p, EV_ABS, ABS_HAT0Y, 0);  pad_event(p, EV_KEY, BTN_THUMBL, 0); pad_event(p, EV_KEY, BTN_MODE, 0);
+        pad_event(p, EV_ABS, ABS_HAT0Y, 1);  adv(80); CHECK(!has("K42=1"), "shift_btn=L3 wird ignoriert: Home+L3 ist keine Shift-Ebene '%s'", rec);
+        pad_event(p, EV_ABS, ABS_HAT0Y, 0);  pad_event(p, EV_KEY, BTN_THUMBL, 0); pad_event(p, EV_KEY, BTN_MODE, 0); adv(20);
     }
     {   /* Zusatztasten */
         p->extra[0] = BTN_C; p->extra[1] = BTN_TRIGGER_HAPPY1; p->nextra = 2;
@@ -2240,7 +2911,7 @@ int main(void) {
         Pad *q = mk(); pads[4] = q; g.active = true; clear();
         pad_event(q, EV_KEY, BTN_MODE, 1); adv(100); pad_event(q, EV_KEY, BTN_MODE, 0); adv(150);
         pad_event(q, EV_KEY, BTN_MODE, 1); adv(100); pad_event(q, EV_KEY, BTN_MODE, 0); adv(150);
-        pad_event(q, EV_ABS, ABS_HAT0Y, -1);
+        pad_event(q, EV_ABS, ABS_HAT0Y, -1); adv(80);
         CHECK(has("K189=1"), "Home als Impulsfolge + Dpad hoch = F19 '%s'", rec);
         pad_event(q, EV_ABS, ABS_HAT0Y, 0); adv(500);
         CHECK(!q->home && !q->home_armed, "Home nach Impulsfolge wieder losgelassen");
@@ -2251,7 +2922,7 @@ int main(void) {
     {
         Pad *q = mk(); pads[4] = q; g.active = true; clear();
         pad_event(q, EV_KEY, BTN_MODE, 1); adv(40); pad_event(q, EV_KEY, BTN_MODE, 0);
-        pad_event(q, EV_ABS, ABS_HAT0Y, -1);
+        pad_event(q, EV_ABS, ABS_HAT0Y, -1); adv(80);
         CHECK(has("K189=1"), "Home-Tipp + Dpad hoch = F19 '%s'", rec);
         pad_event(q, EV_ABS, ABS_HAT0Y, 0); clear();
         pad_event(q, EV_ABS, ABS_HAT0Y, -1);
@@ -2280,7 +2951,7 @@ int main(void) {
         pad_event(q, EV_ABS, ABS_HAT0Y, 0);
         clear();
         pad_event(q, EV_KEY, BTN_MODE, 1);
-        pad_event(q, EV_ABS, ABS_HAT0Y, -1);  CHECK(has("K29=1 K183=1"), "Home+Dpad hoch = Fokus (Ctrl+F13) '%s'", rec);
+        pad_event(q, EV_ABS, ABS_HAT0Y, -1);  adv(80); CHECK(has("K29=1 K183=1"), "Home+Dpad hoch = Fokus (Ctrl+F13) '%s'", rec);
         pad_event(q, EV_ABS, ABS_HAT0Y, 0);
         clear();
         pad_event(q, EV_KEY, BTN_THUMBL, 1);  CHECK(has("K183=1"), "Home+L3 = Launcher (F13) '%s'", rec);
@@ -2299,7 +2970,7 @@ int main(void) {
         cfg.mouse_left = false; build_maps(); clear();
         pad_event(q, EV_ABS, ABS_RX, 0);
         pad_event(q, EV_KEY, BTN_MODE, 1);
-        pad_event(q, EV_ABS, ABS_Y, -30000);  CHECK(has("K189=1"), "Tausch: Home+Stick hoch = F19 '%s'", rec);
+        pad_event(q, EV_ABS, ABS_Y, -30000);  adv(80); CHECK(has("K189=1"), "Tausch: Home+Stick hoch = F19 '%s'", rec);
         pad_event(q, EV_ABS, ABS_Y, 0);
         pad_event(q, EV_KEY, BTN_MODE, 0);
         pads[6] = NULL; free(q);
@@ -2676,6 +3347,503 @@ int main(void) {
         pads[6] = pads[7] = NULL; free(w); free(nk);
     }
 
+
+    /* ───────── Joy-Con ───────── */
+    {
+        Pad *keep[MAX_PADS]; memcpy(keep, pads, sizeof pads);
+        memset(pads, 0, sizeof pads);
+        cfg_defaults(); cfg.home_release_ms = 0; build_maps();
+        g.active = false; g.gpad = false; set_mode(MODE_KEYBOARD, false);
+        Pad *jl = mk(), *jr = mk(), *im = mk();
+        jl->jc = 1; jr->jc = 2; im->jc = 3; im->jc_side = 2;
+        for (int c = 0; c < 64; c++) { im->ai[c].resolution = c >= ABS_RX ? 14247 : 4096; }
+        pads[12] = jl; pads[13] = jr; pads[14] = im;
+
+        /* Einzel-Modus, horizontal (Standard) */
+        cfg.jc_dual = false; jc_refresh();
+        CHECK(!jl->jcpair && !jr->jcpair, "Einzel: kein Paar");
+        clear(); jc_event(jl, EV_KEY, BTN_DPAD_LEFT, 1); CHECK(has("K57=1"), "L horizontal: linke Kreuztaste = A = Space '%s'", rec);
+        jc_event(jl, EV_KEY, BTN_DPAD_LEFT, 0);
+        clear(); jc_event(jl, EV_ABS, ABS_Y, -30000); CHECK(has("K30=1"), "L horizontal: Stick hoch = links = A '%s'", rec);
+        jc_event(jl, EV_ABS, ABS_Y, 0); CHECK(has("K30=0"), "L horizontal: Stick los");
+        clear(); jc_event(jl, EV_ABS, ABS_X, 30000); CHECK(has("K17=1"), "L horizontal: Stick rechts = hoch = W '%s'", rec);
+        jc_event(jl, EV_ABS, ABS_X, 0);
+        clear(); jc_event(jr, EV_KEY, BTN_EAST, 1); CHECK(has("K57=1"), "R horizontal: rechte Taste = A = Space '%s'", rec);
+        jc_event(jr, EV_KEY, BTN_EAST, 0);
+        clear(); jc_event(jr, EV_ABS, ABS_RY, -30000); CHECK(has("K32=1"), "R horizontal: Stick hoch = rechts = D '%s'", rec);
+        jc_event(jr, EV_ABS, ABS_RY, 0);
+        /* gedreht (alte Haltung, 180 Grad anders) */
+        cfg_apply_kv("jc_layout", "horizontal_flip"); jc_refresh();
+        clear(); jc_event(jl, EV_KEY, BTN_DPAD_RIGHT, 1); CHECK(has("K57=1"), "L gedreht: rechte Kreuztaste = A '%s'", rec);
+        jc_event(jl, EV_KEY, BTN_DPAD_RIGHT, 0);
+        clear(); jc_event(jl, EV_ABS, ABS_Y, -30000); CHECK(has("K32=1"), "L gedreht: Stick hoch = rechts = D '%s'", rec);
+        jc_event(jl, EV_ABS, ABS_Y, 0);
+        clear(); jc_event(jr, EV_KEY, BTN_WEST, 1); CHECK(has("K57=1"), "R gedreht: linke Taste = A '%s'", rec);
+        jc_event(jr, EV_KEY, BTN_WEST, 0);
+        /* vertikal */
+        cfg_apply_kv("jc_layout", "vertical"); jc_refresh();
+        clear(); jc_event(jl, EV_KEY, BTN_DPAD_UP, 1); CHECK(has("K103=1"), "L vertikal: Kreuz hoch = Pfeil hoch '%s'", rec);
+        jc_event(jl, EV_KEY, BTN_DPAD_UP, 0);
+        clear(); jc_event(jl, EV_ABS, ABS_Y, -30000); CHECK(has("K17=1"), "L vertikal: Stick hoch = W '%s'", rec);
+        jc_event(jl, EV_ABS, ABS_Y, 0);
+        clear(); jc_event(jr, EV_KEY, BTN_SOUTH, 1); CHECK(has("K57=1"), "R vertikal: untere Taste = A = Space '%s'", rec);
+        jc_event(jr, EV_KEY, BTN_SOUTH, 0);
+        clear(); jc_event(jr, EV_ABS, ABS_RY, -30000); CHECK(has("K17=1"), "R vertikal: Stick hoch = W '%s'", rec);
+        jc_event(jr, EV_ABS, ABS_RY, 0);
+        cfg_apply_kv("jc_layout", "horizontal"); jc_refresh();
+        /* Capture = zweite Home-Taste */
+        jc_event(jl, EV_KEY, BTN_Z, 1); CHECK(jl->down[I_HOME], "L einzeln: Capture = Home");
+        jc_event(jl, EV_KEY, BTN_Z, 0); CHECK(!jl->down[I_HOME], "Capture los");
+        jc_event(jr, EV_KEY, BTN_MODE, 1); CHECK(jr->down[I_HOME], "R einzeln: Home = Home");
+        jc_event(jr, EV_KEY, BTN_MODE, 0);
+        /* Modus-Kombi einzeln: SL+SR gehalten */
+        CHECK(cur_mode() == MODE_KEYBOARD, "Start Tastatur");
+        jc_event(jl, EV_KEY, BTN_TR, 1); jc_event(jl, EV_KEY, BTN_TR2, 1);
+        adv(1100);
+        CHECK(cur_mode() == MODE_GAMEPAD, "SL+SR halten wechselt den Modus (%d)", cur_mode());
+        CHECK(jl->grabbed, "Gamepad-Modus: auch ein einzelner Joy-Con wird abgefangen (virtuelles Gamepad statt halber Joy-Con)");
+        jc_event(jl, EV_KEY, BTN_TR, 0); jc_event(jl, EV_KEY, BTN_TR2, 0);
+        set_mode(MODE_KEYBOARD, false);
+        CHECK(jl->grabbed && jr->grabbed, "Tastatur: Joy-Cons abgefangen");
+        CHECK(!im->grabbed, "IMU nie abgefangen");
+
+        /* Dual-Modus */
+        cfg.jc_dual = true; jc_refresh();
+        CHECK(jl->jcpair == jr && jr->jcpair == jl, "Dual: verschmolzen");
+        clear(); jc_event(jr, EV_KEY, BTN_SOUTH, 1); CHECK(has("K57=1"), "Dual: R Unten = A = Space '%s'", rec);
+        jc_event(jr, EV_KEY, BTN_SOUTH, 0);
+        clear(); jc_event(jl, EV_ABS, ABS_X, 30000); CHECK(has("K32=1"), "Dual: linker Stick rechts = D '%s'", rec);
+        jc_event(jl, EV_ABS, ABS_X, 0);
+        clear(); jc_event(jr, EV_ABS, ABS_RX, 30000); adv(100); CHECK(has("R0:"), "Dual: rechter Stick = Maus '%s'", rec);
+        jc_event(jr, EV_ABS, ABS_RX, 0); adv(30);
+        clear(); jc_event(jr, EV_KEY, BTN_MODE, 1); jc_event(jl, EV_KEY, BTN_DPAD_UP, 1);
+        adv(80); CHECK(has("K189=1"), "Dual: Home (rechts) + Kreuz hoch (links) = F19 '%s'", rec);
+        jc_event(jl, EV_KEY, BTN_DPAD_UP, 0); jc_event(jr, EV_KEY, BTN_MODE, 0);
+        jc_event(jl, EV_KEY, BTN_Z, 1); CHECK(jl->down[I_HOME], "Dual: Capture = Home");
+        jc_event(jr, EV_KEY, BTN_MODE, 1); jc_event(jl, EV_KEY, BTN_Z, 0); CHECK(jl->down[I_HOME], "Dual: Home bleibt, solange eine der beiden Home-Tasten gehalten wird");
+        jc_event(jr, EV_KEY, BTN_MODE, 0); CHECK(!jl->down[I_HOME], "Dual: beide los");
+        jc_event(jl, EV_KEY, BTN_TR, 1); CHECK(jl->down[I_E1], "Dual: SL links = E1"); jc_event(jl, EV_KEY, BTN_TR, 0);
+        jc_event(jr, EV_KEY, BTN_TL, 1); CHECK(jl->down[I_E3], "Dual: SL rechts = E3"); jc_event(jr, EV_KEY, BTN_TL, 0);
+        /* Dual-Kombi: L + R + Minus + Plus */
+        jc_event(jl, EV_KEY, BTN_TL, 1); jc_event(jr, EV_KEY, BTN_TR, 1); jc_event(jl, EV_KEY, BTN_SELECT, 1); jc_event(jr, EV_KEY, BTN_START, 1);
+        adv(1100); CHECK(cur_mode() == MODE_GAMEPAD, "Dual-Kombi wechselt den Modus (%d)", cur_mode());
+        jc_event(jl, EV_KEY, BTN_TL, 0); jc_event(jr, EV_KEY, BTN_TR, 0); jc_event(jl, EV_KEY, BTN_SELECT, 0); jc_event(jr, EV_KEY, BTN_START, 0);
+        CHECK(jl->grabbed && jr->grabbed, "Gamepad + Dual: beide abgefangen");
+        clear(); jc_event(jr, EV_KEY, BTN_SOUTH, 1); CHECK(hasf("gb%d=1", BTN_SOUTH), "Gamepad: R Unten = A '%s'", rec);
+        jc_event(jr, EV_KEY, BTN_SOUTH, 0); CHECK(hasf("gb%d=0", BTN_SOUTH), "Gamepad: A los");
+        clear(); jc_event(jl, EV_KEY, BTN_TL2, 1); CHECK(hasf("gb%d=1", BTN_TL2) && has("ga2:255"), "Gamepad: ZL = LT '%s'", rec);
+        jc_event(jl, EV_KEY, BTN_TL2, 0);
+        clear(); jc_event(jl, EV_ABS, ABS_X, 16384); CHECK(has("ga0:16383") || has("ga0:16384"), "Gamepad: linker Stick analog '%s'", rec);
+        jc_event(jl, EV_ABS, ABS_X, 0);
+        clear(); jc_event(jr, EV_ABS, ABS_RY, -32767); CHECK(has("ga4:-3276"), "Gamepad: rechter Stick analog '%s'", rec);
+        jc_event(jr, EV_ABS, ABS_RY, 0);
+        clear(); jc_event(jl, EV_KEY, BTN_DPAD_UP, 1); CHECK(has("ga17:-1"), "Gamepad: Kreuz hoch '%s'", rec);
+        jc_event(jl, EV_KEY, BTN_DPAD_UP, 0);
+        clear(); jc_event(jl, EV_KEY, BTN_Z, 1); CHECK(hasf("gb%d=1", BTN_MODE), "Gamepad: Capture = Guide '%s'", rec); jc_event(jl, EV_KEY, BTN_Z, 0);
+        set_mode(MODE_KEYBOARD, false);
+
+        /* Stick-Drift: ruht der Stick leicht ausgelenkt, wird das die neue Mitte */
+        jc_event(jr, EV_ABS, ABS_RX, 3000); adv(1000); jc_event(jr, EV_ABS, ABS_RX, 3010);
+        CHECK(fabsf(jl->rx) < 0.01f, "Stick-Drift wird als Mitte gelernt (%.3f)", jl->rx);
+        jc_event(jr, EV_ABS, ABS_RX, 30000); CHECK(jl->rx > 0.7f, "danach normal ausschlagen (%.2f)", jl->rx);
+        jc_event(jr, EV_ABS, ABS_RX, 3010); adv(30);
+        jr->jc_c[0] = jr->jc_c[1] = 0; jr->jc_t0[0] = jr->jc_t0[1] = 0;
+
+        /* Gyro-Zeiger (Dual, rechter Joy-Con, Zielen = R2). Starrer Koerper wird simuliert: Welt x = zum Bildschirm, y = links, z = oben */
+        cfg.jc_gyro = 1; cfg.jc_gyro_src = 0; cfg.jc_gyro_btn = I_R2; cfg.jc_gyro_sens = 20.f; cfg.jc_aim_ms = 220;
+        Mat R = mat_id();
+        memset(im->im_bias, 0, sizeof im->im_bias); im->im_cal = 100;    /* Lernphase vorbei (kein Nachlernen im Test) */
+        im->im_ok = false; im->im_f_ok = false; im->im_vx = im->im_vy = 0;
+        { float z[3] = {0, 0, 0}; sim_feed_world(im, &R, z, 40); }                       /* Ruhe: initialisiert oben + Zeigerichtung */
+        { float yw[3] = {0, 0, -30.f}; sim_feed_world(im, &R, yw, 20); }                 /* nach rechts drehen ... */
+        CHECK(im->im_vx == 0.f, "Gyro: ohne Zielen-Taste passiert nichts (%.2f)", im->im_vx);
+        clear(); jc_event(jr, EV_KEY, BTN_TR2, 1);
+        { float yw[3] = {0, 0, -30.f}; sim_feed_world(im, &R, yw, 6); }
+        CHECK(im->im_vx > 400.f, "Gyro: Zeiger folgt SOFORT beim Druecken der Zielen-Taste, ohne Wartezeit (%.1f)", im->im_vx);
+        { float yw[3] = {0, 0, -30.f}; sim_feed_world(im, &R, yw, 20); }
+        CHECK(im->im_vx > 540.f && im->im_vx < 610.f, "Gyro: nach rechts drehen = Zeiger nach rechts, ~600 px/s (%.1f)", im->im_vx);
+        clear(); adv(100); CHECK(has("R0:"), "Gyro-Bewegung wird gleichmaessig vom Tick als Maus ausgegeben '%s'", rec);
+        CHECK(!has("B273"), "Zielen-Taste gehalten: kein Klick '%s'", rec);
+        { float z[3] = {0, 0, 0}; sim_feed_world(im, &R, z, 20); }
+        adv(250);                                                      /* laenger gehalten als die Tippzeit */
+        clear(); jc_event(jr, EV_KEY, BTN_TR2, 0); CHECK(!has("B273"), "Nach dem Zielen loslassen: kein Klick '%s'", rec);
+        /* kurzer Tipp: Klick, Klick-Ruckler wird zurueckgenommen (Summe der Mausbewegung = 0) */
+        clear(); jc_event(jr, EV_KEY, BTN_TR2, 1);
+        { float yw[3] = {0, 0, -40.f}; for (int k = 0; k < 3; k++) { sim_feed_world(im, &R, yw, 4); adv(16); } }
+        { float z[3] = {0, 0, 0}; sim_feed_world(im, &R, z, 8); }
+        jc_event(jr, EV_KEY, BTN_TR2, 0);
+        CHECK(has("B273=1") && has("B273=0"), "Kurz tippen = normaler Klick '%s'", rec);
+        { int sum = 0; for (const char *q = rec; (q = strstr(q, "R0:")); q += 3) sum += atoi(q + 3); CHECK(abs(sum) <= 1, "Tipp: Ruckler beim Druecken wird zurueckgenommen (Summe %d) '%s'", sum, rec); }
+        adv(100);
+        { float z[3] = {0, 0, 0}; sim_feed_world(im, &R, z, 40); }
+        /* Nicken (Weltachse y, Spitze runter = positiv) */
+        jc_event(jr, EV_KEY, BTN_TR2, 1); adv(250);
+        { float pw[3] = {0, 30.f, 0}; sim_feed_world(im, &R, pw, 30); }
+        CHECK(im->im_vy > 540.f && im->im_vy < 610.f && fabsf(im->im_vx) < 15.f, "Gyro: Spitze runter = Zeiger runter (%.1f / %.1f)", im->im_vy, im->im_vx);
+        /* Rollen herausgerechnet: 60 Grad seitlich gekippt, dann dieselbe Welt-Nickbewegung */
+        { float rb[3] = {60.f, 0, 0}; sim_feed_body(im, &R, rb, 200); }             /* 60 Grad um die Joy-Con-Laengsachse */
+        { float pw[3] = {0, 30.f, 0}; sim_feed_world(im, &R, pw, 60); }
+        CHECK(im->im_vy > 540.f && im->im_vy < 610.f && fabsf(im->im_vx) < 30.f, "Gyro: Rollen wird herausgerechnet (%.1f / %.1f)", im->im_vy, im->im_vx);
+        /* Zustand bleibt ueber Loslassen/Wiederdruecken erhalten: loslassen, dabei weiter kippen/drehen, sofort wieder zielen = sofort richtig */
+        jc_event(jr, EV_KEY, BTN_TR2, 0); adv(30);
+        { float rb[3] = {-50.f, 0, 0}; sim_feed_body(im, &R, rb, 150); }
+        { float yw[3] = {0, 0, 40.f}; sim_feed_world(im, &R, yw, 100); }
+        jc_event(jr, EV_KEY, BTN_TR2, 1);
+        { float pw[3] = {0, 30.f, 0}; sim_feed_world(im, &R, pw, 8); }
+        CHECK(im->im_vy > 400.f && fabsf(im->im_vx) < 40.f, "Gyro: nach kurzem Loslassen sofort wieder richtig, Rollausgleich bleibt (%.1f / %.1f)", im->im_vy, im->im_vx);
+        { float pw[3] = {0, 0, 0}; sim_feed_world(im, &R, pw, 30); }
+        /* Kippen ueber 90 Grad nach unten: kein Umklappen. Rotation um die Joy-Con-Querachse (Spitze runter) 30 Grad/s, 5 s = 150 Grad */
+        { Mat R2 = mat_id(); im->im_ok = false; im->im_f_ok = false; im->im_vx = im->im_vy = 0;
+          float z[3] = {0, 0, 0}; sim_feed_world(im, &R2, z, 20);
+          float pb[3] = {0, 30.f, 0}; int bad = 0;
+          for (int k = 0; k < 1000; k++) {
+              sim_feed_body(im, &R2, pb, 1);
+              if (k > 80 && (im->im_vy < 450.f || fabsf(im->im_vx) > 60.f)) { bad++; if (bad == 1) CHECK(0, "Kippen ueber 90 Grad: Zeiger geht falsch herum (k=%d vy=%.1f vx=%.1f)", k, im->im_vy, im->im_vx); }
+          }
+          CHECK(!bad, "Kippen von 0 bis 150 Grad nach unten: Zeiger bleibt richtig (%d Fehler)", bad);
+          /* und wieder zurueck nach oben */
+          float pu[3] = {0, -30.f, 0}; bad = 0;
+          for (int k = 0; k < 1000; k++) { sim_feed_body(im, &R2, pu, 1); if (k > 80 && (im->im_vy > -450.f || fabsf(im->im_vx) > 60.f)) bad++; }
+          CHECK(!bad, "Zurueckkippen: Zeiger bleibt richtig (%d Fehler)", bad);
+        }
+        /* aufrecht (Rueckseite zum Bildschirm): Welt-Gieren und -Nicken wie flach */
+        { Mat R3 = mat_id(); R3.m[0][0] = 0; R3.m[0][1] = 0; R3.m[0][2] = -1; R3.m[1][0] = 0; R3.m[1][1] = 1; R3.m[1][2] = 0; R3.m[2][0] = 1; R3.m[2][1] = 0; R3.m[2][2] = 0;
+          im->im_ok = false; im->im_f_ok = false; im->im_vx = im->im_vy = 0;
+          float z[3] = {0, 0, 0}; sim_feed_world(im, &R3, z, 20);
+          float yw[3] = {0, 0, -30.f}; sim_feed_world(im, &R3, yw, 30);
+          CHECK(im->im_vx > 540.f && fabsf(im->im_vy) < 15.f, "Gyro aufrecht: Drehen um die Senkrechte = links/rechts (%.1f / %.1f)", im->im_vx, im->im_vy);
+          float pw[3] = {0, 30.f, 0}; sim_feed_world(im, &R3, pw, 30);
+          CHECK(im->im_vy > 540.f && fabsf(im->im_vx) < 15.f, "Gyro aufrecht: Nicken = hoch/runter (%.1f / %.1f)", im->im_vy, im->im_vx);
+        }
+        jc_event(jr, EV_KEY, BTN_TR2, 0);
+        { float z[3] = {0, 0, 0}; sim_feed_world(im, &R, z, 40); }
+        CHECK(im->im_vx == 0.f, "Zielen-Taste los: Zeiger steht (%.2f)", im->im_vx);
+        /* Roll-Sperre: Controller um die Zeigeachse drehen (gerade oder schraeg) bewegt den Zeiger nicht */
+        {
+            Mat RR = mat_id(); float z[3] = {0, 0, 0}; float mx = 0; int k;
+            jc_event(jr, EV_KEY, BTN_TR2, 1); adv(250);
+#define TILT(deg) do { RR = mat_id(); im->im_ok = false; im->im_f_ok = false; im->im_vx = im->im_vy = 0; sim_feed_world(im, &RR, z, 40); \
+                       float pu_[3] = {0, -(deg), 0}; sim_feed_body(im, &RR, pu_, 200); sim_feed_world(im, &RR, z, 60); } while (0)
+            TILT(20.f);                                                                   /* Spitze 20 Grad nach oben (dabei wandert der Zeiger, egal) */
+            { float rb[3] = {90.f, 0, 0};                                                /* gerade rollen, 90 Grad/s, 2 s, Spitze nach oben geneigt */
+              for (k = 0; k < 400; k++) { sim_feed_body(im, &RR, rb, 1); mx = fmaxf(mx, hypotf(im->im_vx, im->im_vy)); } }
+            CHECK(mx < 8.f, "Roll-Sperre: gerades Rollen (Spitze 20 Grad hoch) bewegt den Zeiger nicht (max %.1f px/s)", mx);
+            TILT(20.f);
+            { float rb[3] = {90.f * 0.9063f, 90.f * 0.4226f, 0}; mx = 0;                  /* schraeg: Achse 25 Grad neben der Zeigeachse, 2 s = 180 Grad */
+              for (k = 0; k < 400; k++) { sim_feed_body(im, &RR, rb, 1); mx = fmaxf(mx, hypotf(im->im_vx, im->im_vy)); } }
+            CHECK(mx < 30.f, "Roll-Sperre: schraeges Rollen (25 Grad neben der Achse) bewegt den Zeiger nicht (max %.1f px/s)", mx);
+            { float *la = im->im_ax[0]; float dd = la[0] * 0.9063f + la[1] * 0.4226f;
+              CHECK(dd > 0.985f, "Rollachse wird aus dem schraegen Rollen gelernt (cos %.3f, Achse %.2f %.2f %.2f)", dd, la[0], la[1], la[2]); }
+            TILT(0.f);
+            { /* weich anlaufendes schraeges Rollen: der Zeiger darf insgesamt nur ein paar Pixel wandern */
+              float sx = 0, sy = 0;
+              for (k = 0; k < 120; k++) { float r = 90.f * fminf(1.f, (float)k / 40.f), rb[3] = { r * 0.9063f, r * 0.4226f, 0 }; sim_feed_body(im, &RR, rb, 1); sx += im->im_vx * 0.005f; sy += im->im_vy * 0.005f; }
+              CHECK(hypotf(sx, sy) < 25.f, "Roll-Sperre: sanft anlaufendes schraeges Rollen: Zeiger wandert nur %.1f px", hypotf(sx, sy)); }
+            { float rb[3] = {-90.f, 0, 0}; for (k = 0; k < 80; k++) sim_feed_body(im, &RR, rb, 1); }     /* und wieder zurueck rollen */
+            sim_feed_world(im, &RR, z, 100);                                              /* ausrollen / ruhen */
+            { float yw[3] = {0, 0, -30.f}; sim_feed_world(im, &RR, yw, 120);               /* danach geht echtes Zielen wieder voll */
+              CHECK(im->im_vx > 540.f && im->im_vx < 610.f, "nach dem Rollen zielt der Zeiger wieder normal (%.1f)", im->im_vx); }
+            /* echtes Gieren bei 20 Grad Neigung bleibt exakt gleich schnell (Normierung) */
+            TILT(20.f);
+            { float yw[3] = {0, 0, -30.f}; sim_feed_world(im, &RR, yw, 60);
+              CHECK(im->im_vx > 570.f && im->im_vx < 630.f && fabsf(im->im_vy) < 15.f, "Gieren bei geneigtem Joy-Con unveraendert (%.1f / %.1f)", im->im_vx, im->im_vy); }
+            /* Gieren mit leichtem Mitrollen (15 Grad/s Rollen, 30 Grad/s Gieren): kein Sperren */
+            TILT(20.f);
+            { float yw[3] = {0, 0, -30.f}; int bad = 0;
+              for (k = 0; k < 100; k++) { float wbody[3], rb[3] = {15.f, 0, 0}; for (int q = 0; q < 3; q++) { wbody[q] = rb[q]; for (int r2 = 0; r2 < 3; r2++) wbody[q] += RR.m[r2][q] * yw[r2]; } sim_feed_body(im, &RR, wbody, 1); if (k > 20 && im->im_vx < 480.f) bad++; }
+              CHECK(!bad, "Zielen mit leichtem Mitrollen wird nicht gesperrt (%d Abweichungen, vx %.1f)", bad, im->im_vx); }
+            /* Lernen aus: die Rollachse bleibt wie sie ist */
+            { float keep[3] = { im->im_ax[0][0], im->im_ax[0][1], im->im_ax[0][2] }; cfg_apply_kv("jc_roll_learn", "false"); TILT(20.f);
+              float rb[3] = {90.f * 0.9063f, 90.f * 0.4226f, 0};
+              for (k = 0; k < 200; k++) sim_feed_body(im, &RR, rb, 1);
+              CHECK(fabsf(im->im_ax[0][0] - keep[0]) < 1e-4f && fabsf(im->im_ax[0][1] - keep[1]) < 1e-4f, "jc_roll_learn = false: Rollachse bleibt");
+              cfg_apply_kv("jc_roll_learn", "true"); }
+            /* Zufallsdrehungen (Fuzz): nie NaN, nie absurd schnell, in allen Lagen (auch steil nach oben, kopfueber) */
+            { unsigned sd = 12345u; Mat RF = mat_id(); int bad = 0; float rb[3] = {0, 0, 0}; im->im_ok = false; im->im_f_ok = false; sim_feed_world(im, &RF, z, 40);
+              for (k = 0; k < 60000; k++) {
+                  if (k % 40 == 0) for (int q = 0; q < 3; q++) { sd = sd * 1103515245u + 12345u; rb[q] = ((int)((sd >> 16) & 0x7fff) - 16384) / 16384.f * (((k / 6000) % 2) ? 800.f : 150.f); }
+                  sim_feed_body(im, &RF, rb, 1);
+                  if (!isfinite(im->im_vx) || !isfinite(im->im_vy) || fabsf(im->im_vx) > 60000.f || fabsf(im->im_vy) > 60000.f || !isfinite(im->im_ax[0][0]) || !isfinite(im->im_ax[1][0]) || !isfinite(im->im_yax[0])) bad++;
+              }
+              CHECK(!bad, "Zufallsdrehungen: Zeigerwerte immer endlich und begrenzt (%d Fehler)", bad); }
+            /* aufrecht gehalten (Rueckseite zum Bildschirm, Zeigeachse -Z): Rollen um diese Achse bewegt den Zeiger ebenfalls nicht */
+            { Mat R9 = mat_id(); R9.m[0][0] = 0; R9.m[0][1] = 0; R9.m[0][2] = -1; R9.m[1][0] = 0; R9.m[1][1] = 1; R9.m[1][2] = 0; R9.m[2][0] = 1; R9.m[2][1] = 0; R9.m[2][2] = 0;
+              im->im_ok = false; im->im_f_ok = false; im->im_vx = im->im_vy = 0; sim_feed_world(im, &R9, z, 40);
+              float pu[3] = {-20.f, 0, 0}; sim_feed_body(im, &R9, pu, 200);                  /* ein wenig kippen */
+              sim_feed_world(im, &R9, z, 60);
+              float rb[3] = {0, 0, -90.f}, rs[3] = {0, 0, 0}; float m9 = 0;
+              for (k = 0; k < 300; k++) { sim_feed_body(im, &R9, rb, 1); m9 = fmaxf(m9, hypotf(im->im_vx, im->im_vy)); }
+              CHECK(m9 < 8.f, "Roll-Sperre aufrecht: Rollen um die Zeigeachse bewegt den Zeiger nicht (max %.1f px/s) pax=%d", m9, im->im_pax);
+              (void)rs; }
+            /* steil nach oben gehalten (60 Grad): echtes Gieren (Drehung um die Senkrechte) wird NICHT als Rollen gesperrt */
+            { Mat R6 = mat_id(); im->im_ok = false; im->im_f_ok = false; float zz[3] = {0, 0, 0}; sim_feed_world(im, &R6, zz, 40);
+              float pu[3] = {0, -60.f, 0}; sim_feed_body(im, &R6, pu, 200); sim_feed_world(im, &R6, zz, 60);
+              float yw[3] = {0, 0, -30.f}; sim_feed_world(im, &R6, yw, 60);
+              CHECK(im->im_vx > 540.f && im->im_vx < 650.f, "Gieren bei 60 Grad Neigung wird nicht gesperrt (%.1f)", im->im_vx); }
+            /* Roll-Sperre aus (0): altes Verhalten, Rollen bei geneigtem Joy-Con bewegt den Zeiger */
+            { Mat R7 = mat_id(); cfg_apply_kv("jc_roll_gate", "0"); CHECK(cfg.jc_roll_gate == 0.f, "Roll-Sperre abschaltbar");
+              im->im_ok = false; im->im_f_ok = false; float zz[3] = {0, 0, 0}; sim_feed_world(im, &R7, zz, 40);
+              float pu[3] = {0, -20.f, 0}; sim_feed_body(im, &R7, pu, 200); sim_feed_world(im, &R7, zz, 60);
+              float rb[3] = {90.f, 0, 0}; float mm = 0; for (k = 0; k < 200; k++) { sim_feed_body(im, &R7, rb, 1); mm = fmaxf(mm, hypotf(im->im_vx, im->im_vy)); }
+              CHECK(mm > 100.f, "ohne Roll-Sperre bewegt Rollen den Zeiger (max %.1f px/s)", mm);
+              cfg_apply_kv("jc_roll_gate", "20"); CHECK(cfg.jc_roll_gate == 20.f, "Roll-Sperre Schwelle 20");
+              cfg_apply_kv("jc_roll_angle", "99"); CHECK(cfg.jc_roll_angle == 60.f, "Roll-Winkel begrenzt");
+              cfg_apply_kv("jc_roll_angle", "30"); }
+            /* Aufzeichnung (Diagnose) */
+            { CHECK(gyro_log_start(5), "Gyro-Aufzeichnung startet"); float zz[3] = {0, 0, 0}; Mat R8 = mat_id(); sim_feed_world(im, &R8, zz, 10); gyro_log_stop();
+              FILE *fl = fopen(GYRO_LOG_PATH, "r"); int lines = 0; char ln[400]; if (fl) { while (fgets(ln, sizeof ln, fl)) lines++; fclose(fl); }
+              CHECK(lines >= 10, "Gyro-Aufzeichnung schreibt Zeilen (%d)", lines); }
+            jc_event(jr, EV_KEY, BTN_TR2, 0); adv(30);
+            { float zz[3] = {0, 0, 0}; sim_feed_world(im, &RR, zz, 20); }
+        }
+        /* Haltezeit 0: reine Zielen-Taste - die Taste loest NIE ihre normale Aktion aus, nur der Gyro-Zeiger geht */
+        cfg_apply_kv("jc_aim_ms", "0"); CHECK(cfg.jc_aim_ms == 0, "Haltezeit 0 einstellbar");
+        { Mat R4 = mat_id(); im->im_ok = false; im->im_f_ok = false; float z[3] = {0, 0, 0}; sim_feed_world(im, &R4, z, 20);
+          clear(); jc_event(jr, EV_KEY, BTN_TR2, 1); CHECK(!has("B273"), "Haltezeit 0: Taste ist blockiert (kein Klick) '%s'", rec);
+          float yw[3] = {0, 0, -30.f}; sim_feed_world(im, &R4, yw, 30);
+          CHECK(im->im_vx > 540.f, "Haltezeit 0: gezielt wird trotzdem (%.1f)", im->im_vx);
+          adv(100); jc_event(jr, EV_KEY, BTN_TR2, 0); CHECK(!has("B273"), "Haltezeit 0: auch beim Loslassen kein Klick '%s'", rec);
+          sim_feed_world(im, &R4, z, 20); CHECK(im->im_vx == 0.f, "Haltezeit 0: Taste los = Zeiger steht (%.1f)", im->im_vx);
+          clear(); jc_event(jr, EV_KEY, BTN_TR2, 1); adv(30); jc_event(jr, EV_KEY, BTN_TR2, 0); adv(30);
+          CHECK(!has("B273"), "Haltezeit 0: auch ein kurzer Tipp klickt nicht '%s'", rec); }
+        cfg.jc_aim_ms = 220;
+        { float z[3] = {0, 0, 0}; sim_feed_world(im, &R, z, 40); }
+        /* Offset-Lernen: konstanter Gyro-Offset verschwindet, auch direkt nach dem Verbinden */
+        cfg.jc_gyro = 2;
+        { Mat R5 = mat_id(); im->im_ok = false; im->im_f_ok = false; memset(im->im_bias, 0, sizeof im->im_bias); im->im_cal = 0; im->im_wn = 0; im->im_vx = im->im_vy = 0;
+          float off[3] = {2.f, 6.f, -7.f};
+          for (int k = 0; k < 800; k++) { im->im_rate[0] = off[0]; im->im_rate[1] = off[1]; im->im_rate[2] = off[2]; im->im_acc[0] = R5.m[2][0]; im->im_acc[1] = R5.m[2][1]; im->im_acc[2] = R5.m[2][2]; jc_imu_sample(im, 0.005f); }
+          CHECK(fabsf(im->im_vx) < 3.f && fabsf(im->im_vy) < 3.f, "Gyro-Offset (2/6/-7 Grad/s) wird gelernt (%.2f / %.2f)", im->im_vx, im->im_vy);
+          float yw[3] = {0, 0, -30.f};
+          for (int k = 0; k < 12; k++) { float wb[3]; for (int q = 0; q < 3; q++) wb[q] = yw[q] + off[q]; im->im_rate[0] = wb[0]; im->im_rate[1] = wb[1]; im->im_rate[2] = wb[2]; jc_imu_sample(im, 0.005f); }
+          CHECK(im->im_vx > 450.f, "danach zeigt eine echte Drehung trotzdem (%.1f)", im->im_vx);
+          /* langsame echte Drehung (3 Grad/s) wird NICHT als Offset weggelernt */
+          for (int k = 0; k < 600; k++) { im->im_rate[0] = off[0]; im->im_rate[1] = off[1]; im->im_rate[2] = off[2] + 3.f; jc_imu_sample(im, 0.005f); }
+          CHECK(fabsf(im->im_bias[2] - off[2]) < 1.0f, "Langsame Drehung bleibt erhalten, Ruhewert wandert nicht weg (%.2f)", im->im_bias[2]);
+        }
+        /* immer an: Taste ist normale Taste */
+        clear(); jc_event(jr, EV_KEY, BTN_TR2, 1); CHECK(has("B273=1"), "Gyro 'immer': R2 ist normale Taste '%s'", rec);
+        jc_event(jr, EV_KEY, BTN_TR2, 0);
+        cfg_apply_kv("jc_gyro", "off"); { Mat R6 = mat_id(); float yw[3] = {0, 0, -30.f}; sim_feed_world(im, &R6, yw, 30); } CHECK(im->im_vx == 0.f, "Gyro aus");
+        cfg_apply_kv("jc_gyro", "hold");
+        cfg_apply_kv("jc_gyro_side", "left"); CHECK(cfg.jc_gyro_src == 1, "Gyro-Seite links");
+        cfg_apply_kv("jc_gyro_button", "L2"); CHECK(cfg.jc_gyro_btn == I_L2, "Zielen-Taste L2");
+        cfg_apply_kv("jc_gyro_speed", "40"); CHECK(cfg.jc_gyro_sens == 40.f, "Empfindlichkeit");
+        cfg_apply_kv("jc_aim_ms", "220"); CHECK(cfg.jc_aim_ms == 220, "Haltezeit");
+        /* Partner weg -> der andere wird wieder einzeln */
+        pads[13] = NULL; jc_refresh();
+        CHECK(!jl->jcpair, "Partner weg: L wieder einzeln");
+        cfg_defaults(); build_maps();
+        pads[12] = pads[13] = pads[14] = NULL; free(jl); free(jr); free(im); memcpy(pads, keep, sizeof pads);
+    }
+
+    /* ───────── Zufallstest: nach beliebigem Gedruecke darf nichts haengen bleiben (Super/Linksklick!) ───────── */
+    {
+        Pad *keep[MAX_PADS]; memcpy(keep, pads, sizeof pads);
+        memset(pads, 0, sizeof pads);
+        cfg_defaults(); cfg.home_release_ms = 0; build_maps();
+        g.active = false; g.gpad = false; set_mode(MODE_KEYBOARD, false);
+        Pad *jl = mk(), *jr = mk();
+        jl->jc = 1; jr->jc = 2;
+        pads[12] = jl; pads[13] = jr;
+        static const int lc[] = { BTN_TL, BTN_TL2, BTN_SELECT, BTN_THUMBL, BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT, BTN_Z, BTN_TR, BTN_TR2 };
+        static const int rc[] = { BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_TL, BTN_TR, BTN_TL2, BTN_TR2, BTN_START, BTN_MODE, BTN_THUMBR };
+        unsigned seed = 12345;
+        int bad = 0;
+        for (int round = 0; round < 60 && !bad; round++) {
+            cfg.jc_dual = (round & 1) == 0;
+            cfg.jc_layout = round % 3;
+            cfg.jc_gyro = round % 3;                       /* aus / halten / immer */
+            cfg.jc_gyro_btn = round % 2 ? I_R2 : I_L2;
+            jc_refresh();
+            for (int step = 0; step < 400; step++) {
+                seed = seed * 1103515245u + 12345u;
+                int r = (int)((seed >> 8) % 100);
+                Pad *p = (seed >> 3) & 1 ? jl : jr;
+                const int *tab = p == jl ? lc : rc;
+                int code = tab[(seed >> 12) % 11];
+                if (r < 70) jc_event(p, EV_KEY, code, (seed >> 20) & 1);
+                else if (r < 80) jc_event(p, EV_ABS, p == jl ? ((seed >> 5) & 1 ? ABS_X : ABS_Y) : ((seed >> 5) & 1 ? ABS_RX : ABS_RY), (int)((seed >> 9) % 65535) - 32767);
+                else adv((int)((seed >> 6) % 400));
+            }
+            for (int k = 0; k < 11; k++) { jc_event(jl, EV_KEY, lc[k], 0); jc_event(jr, EV_KEY, rc[k], 0); }
+            jc_event(jl, EV_ABS, ABS_X, 0); jc_event(jl, EV_ABS, ABS_Y, 0); jc_event(jr, EV_ABS, ABS_RX, 0); jc_event(jr, EV_ABS, ABS_RY, 0);
+            adv(1500);
+            for (int c = 1; c < KEYS_USED; c++) if (kref[c]) { CHECK(0, "haengende Taste %d nach Runde %d (dual=%d layout=%d gyro=%d)", c, round, cfg.jc_dual, cfg.jc_layout, cfg.jc_gyro); bad = 1; }
+            for (int c = 0; c < 3; c++) if (bref[c]) { CHECK(0, "haengende Maustaste %d nach Runde %d (dual=%d layout=%d gyro=%d btn=%d)", c, round, cfg.jc_dual, cfg.jc_layout, cfg.jc_gyro, cfg.jc_gyro_btn); bad = 1; }
+        }
+        CHECK(!bad, "Zufallstest Joy-Con: nichts bleibt haengen");
+        CHECK(outputs_audit() == 0, "Zufallstest: Buchfuehrung stimmt, Selbstheilung musste nie eingreifen");
+        cfg_defaults(); build_maps();
+        pads[12] = pads[13] = NULL; free(jl); free(jr); memcpy(pads, keep, sizeof pads);
+    }
+
+    /* ───────── Scrollen mit Home/Capture + rechter Stick (Dual) ───────── */
+    {
+        Pad *keep[MAX_PADS]; memcpy(keep, pads, sizeof pads);
+        memset(pads, 0, sizeof pads);
+        cfg_defaults(); cfg.home_release_ms = 0; build_maps();
+        g.active = false; g.gpad = false; set_mode(MODE_KEYBOARD, false);
+        Pad *jl = mk(), *jr = mk();
+        jl->jc = 1; jr->jc = 2; pads[12] = jl; pads[13] = jr;
+        cfg.jc_dual = true; jc_refresh();
+        clear(); jc_event(jr, EV_ABS, ABS_RY, -30000); adv(200);
+        CHECK(has("R1:") && !has("R11:"), "Dual: rechter Stick ohne Home = Maus (nicht Scroll) '%s'", rec);
+        jc_event(jr, EV_ABS, ABS_RY, 0); adv(50);
+        jc_event(jl, EV_KEY, BTN_Z, 1);
+        clear(); jc_event(jr, EV_ABS, ABS_RY, -30000); adv(300);
+        CHECK(has("R11:") && has("R8:"), "Dual: Capture + rechter Stick = Scrollen (HiRes+Rad) '%s'", rec);
+        jc_event(jr, EV_ABS, ABS_RY, 0); adv(50); jc_event(jl, EV_KEY, BTN_Z, 0);
+        jc_event(jr, EV_KEY, BTN_MODE, 1);
+        clear(); jc_event(jr, EV_ABS, ABS_RY, 30000); adv(300);
+        CHECK(has("R11:-") , "Dual: Home + Stick runter = Scroll runter '%s'", rec);
+        jc_event(jr, EV_ABS, ABS_RY, 0); adv(50); jc_event(jr, EV_KEY, BTN_MODE, 0);
+        cfg_defaults(); build_maps();
+        pads[12] = pads[13] = NULL; free(jl); free(jr); memcpy(pads, keep, sizeof pads);
+    }
+
+    /* ───────── Kombi-Erkennung: Einzeltasten bleiben benutzbar, solange nicht fast die ganze Kombi gehalten wird ───────── */
+    {
+        Pad *keep[MAX_PADS]; memcpy(keep, pads, sizeof pads);
+        memset(pads, 0, sizeof pads);
+        cfg_defaults(); cfg.home_release_ms = 0; build_maps();
+        g.active = false; g.gpad = false; set_mode(MODE_KEYBOARD, false);
+        Pad *q = mk(); pads[5] = q;
+        /* R1 gehalten, dann L1 (frueher verschluckt) */
+        clear(); pad_event(q, EV_KEY, BTN_TR, 1); adv(100); pad_event(q, EV_KEY, BTN_TL, 1); adv(100);
+        CHECK(has("K18=1") && has("K16=1"), "R1 gehalten + L1: beide Tasten kommen (E, Q) '%s'", rec);
+        pad_event(q, EV_KEY, BTN_TL, 0); pad_event(q, EV_KEY, BTN_TR, 0);
+        /* R1 gehalten + Select / Start (Esc / Enter) */
+        clear(); pad_event(q, EV_KEY, BTN_TR, 1); adv(100);
+        pad_event(q, EV_KEY, BTN_SELECT, 1); adv(100); pad_event(q, EV_KEY, BTN_SELECT, 0);
+        pad_event(q, EV_KEY, BTN_START, 1); adv(100); pad_event(q, EV_KEY, BTN_START, 0);
+        CHECK(has("K1=1") && has("K28=1"), "R1 gehalten + Minus/Plus: Esc und Enter kommen '%s'", rec);
+        pad_event(q, EV_KEY, BTN_TR, 0); adv(50);
+        /* Select kurz getippt (ohne etwas anderes) */
+        clear(); pad_event(q, EV_KEY, BTN_SELECT, 1); pad_event(q, EV_KEY, BTN_SELECT, 0);
+        CHECK(has("K1=1") && has("K1=0"), "Select einzeln = Esc '%s'", rec);
+        /* die echte Kombi funktioniert weiter und gibt dabei nichts aus (3. und 4. Taste verschluckt) */
+        clear();
+        pad_event(q, EV_KEY, BTN_TL, 1); pad_event(q, EV_KEY, BTN_TR, 1); pad_event(q, EV_KEY, BTN_SELECT, 1); pad_event(q, EV_KEY, BTN_START, 1);
+        adv(1100);
+        CHECK(cur_mode() == MODE_GAMEPAD, "Kombi wechselt weiter den Modus (%d)", cur_mode());
+        CHECK(!has("K1=1") && !has("K28=1") && !has("K16=1"), "waehrend der Kombi kommen keine Tasten '%s'", rec);
+        pad_event(q, EV_KEY, BTN_TL, 0); pad_event(q, EV_KEY, BTN_TR, 0); pad_event(q, EV_KEY, BTN_SELECT, 0); pad_event(q, EV_KEY, BTN_START, 0);
+        set_mode(MODE_KEYBOARD, false);
+        pads[5] = NULL; free(q); memcpy(pads, keep, sizeof pads);
+    }
+
+    /* ───────── Diagonalen in der Home-Ebene (Stick und Steuerkreuz) ───────── */
+    {
+        Pad *keep[MAX_PADS]; memcpy(keep, pads, sizeof pads);
+        memset(pads, 0, sizeof pads);
+        cfg_defaults(); cfg.home_release_ms = 0; build_maps();
+        g.active = false; g.gpad = false; set_mode(MODE_KEYBOARD, false);
+        Pad *q = mk(); pads[5] = q;
+        pad_event(q, EV_KEY, BTN_MODE, 1);
+        /* Stick schraeg: nur Super+q, nicht erst "hoch" */
+        clear(); pad_event(q, EV_ABS, ABS_Y, -30000); adv(24); pad_event(q, EV_ABS, ABS_X, -30000); adv(120);
+        CHECK(has("K125=1 K16=1") && !has("K29=1"), "Home+Stick oben-links = Super+Q, keine Einzelrichtung '%s'", rec);
+        pad_event(q, EV_ABS, ABS_Y, 0); adv(30); clear(); adv(120);
+        CHECK(!has("=1"), "Stick: nach Loslassen EINER Richtung kein erneutes Ausloesen '%s'", rec);
+        pad_event(q, EV_ABS, ABS_X, 0); adv(30);
+        CHECK(kref[KEY_LEFTMETA] == 0 && kref[KEY_Q] == 0, "Diagonale wird losgelassen");
+        /* die anderen Ecken */
+        clear(); pad_event(q, EV_ABS, ABS_Y, -30000); pad_event(q, EV_ABS, ABS_X, 30000); adv(120); CHECK(has("K125=1 K18=1"), "oben-rechts = Super+E '%s'", rec);
+        pad_event(q, EV_ABS, ABS_Y, 0); pad_event(q, EV_ABS, ABS_X, 0); adv(30);
+        clear(); pad_event(q, EV_ABS, ABS_X, 30000); adv(10); pad_event(q, EV_ABS, ABS_Y, 30000); adv(120); CHECK(has("K125=1 K45=1"), "unten-rechts = Super+X '%s'", rec);
+        pad_event(q, EV_ABS, ABS_Y, 0); pad_event(q, EV_ABS, ABS_X, 0); adv(30);
+        clear(); pad_event(q, EV_ABS, ABS_Y, 30000); pad_event(q, EV_ABS, ABS_X, -30000); adv(120); CHECK(has("K125=1 K86=1"), "unten-links = Super+< '%s'", rec);
+        pad_event(q, EV_ABS, ABS_Y, 0); pad_event(q, EV_ABS, ABS_X, 0); adv(30);
+        /* Steuerkreuz diagonal */
+        clear(); pad_event(q, EV_ABS, ABS_HAT0Y, -1); adv(20); pad_event(q, EV_ABS, ABS_HAT0X, -1); adv(120);
+        CHECK(has("K125=1 K16=1") && !has("K189=1"), "Home+Kreuz oben-links = Super+Q (nicht Pin) '%s'", rec);
+        pad_event(q, EV_ABS, ABS_HAT0Y, 0); pad_event(q, EV_ABS, ABS_HAT0X, 0); adv(30);
+        CHECK(kref[KEY_LEFTMETA] == 0 && kref[KEY_Q] == 0, "Kreuz-Diagonale wird losgelassen");
+        /* eine einzelne Richtung geht weiter, nur 70 ms spaeter */
+        clear(); pad_event(q, EV_ABS, ABS_HAT0Y, -1); adv(30); CHECK(!has("K189=1"), "Kreuz hoch: noch in der Wartezeit '%s'", rec); adv(80);
+        CHECK(has("K189=1"), "Kreuz hoch allein = F19 nach der Wartezeit '%s'", rec);
+        pad_event(q, EV_ABS, ABS_HAT0Y, 0);
+        /* Kurzer Tipp (vor Ablauf der Wartezeit losgelassen) loest trotzdem aus */
+        clear(); pad_event(q, EV_ABS, ABS_HAT0Y, -1); adv(16); pad_event(q, EV_ABS, ABS_HAT0Y, 0);
+        CHECK(has("K189=1") && has("K189=0"), "kurzer Tipp in der Home-Ebene geht auch '%s'", rec);
+        /* Home vor Ablauf der Wartezeit losgelassen: die Taste gilt trotzdem fuer die Home-Ebene */
+        clear(); pad_event(q, EV_ABS, ABS_HAT0Y, -1); adv(16); pad_event(q, EV_KEY, BTN_MODE, 0); adv(120);
+        CHECK(has("K189=1") && !has("K103=1"), "Home zuerst los: Taste bleibt Home-Ebene (F19), kein Pfeil hoch '%s'", rec);
+        pad_event(q, EV_ABS, ABS_HAT0Y, 0); adv(30);
+        /* Basis-Ebene: Stick/Kreuz sofort, keine Wartezeit, keine Diagonale */
+        clear(); pad_event(q, EV_ABS, ABS_HAT0Y, -1); CHECK(has("K103=1"), "Basis-Ebene: Kreuz hoch sofort '%s'", rec);
+        pad_event(q, EV_ABS, ABS_HAT0Y, 0);
+        clear(); pad_event(q, EV_ABS, ABS_Y, -30000); pad_event(q, EV_ABS, ABS_X, -30000); CHECK(has("K17=1") && has("K30=1"), "Basis-Ebene: Stick diagonal = W+A '%s'", rec);
+        pad_event(q, EV_ABS, ABS_Y, 0); pad_event(q, EV_ABS, ABS_X, 0);
+        /* Diagonale nicht belegt: beide Einzelrichtungen wie gehabt */
+        pad_event(q, EV_KEY, BTN_MODE, 1);
+        Action keepa = map_home[I_SUL]; map_home[I_SUL] = NOACT;
+        clear(); pad_event(q, EV_ABS, ABS_Y, -30000); pad_event(q, EV_ABS, ABS_X, -30000); adv(120);
+        CHECK(has("K29=1 K183=1 K184=1"), "ohne Diagonale: beide Einzelrichtungen (Ctrl+F13, Ctrl+F14) '%s'", rec);
+        pad_event(q, EV_ABS, ABS_Y, 0); pad_event(q, EV_ABS, ABS_X, 0); adv(30);
+        map_home[I_SUL] = keepa;
+        /* Diagonalen mit diag_grace_ms = 0 aus */
+        cfg_apply_kv("diag_grace_ms", "0");
+        clear(); pad_event(q, EV_ABS, ABS_Y, -30000); CHECK(has("K29=1 K183=1"), "diag_grace_ms=0: sofort wie frueher '%s'", rec);
+        pad_event(q, EV_ABS, ABS_Y, 0); cfg_apply_kv("diag_grace_ms", "70");
+        pad_event(q, EV_KEY, BTN_MODE, 0); adv(30);
+        CHECK(!outputs_held(), "nichts haengt nach den Diagonal-Tests");
+        pads[5] = NULL; free(q); memcpy(pads, keep, sizeof pads);
+    }
+
+    /* ───────── Selbstheilung haengender Tasten ───────── */
+    {
+        Pad *keep[MAX_PADS]; memcpy(keep, pads, sizeof pads);
+        memset(pads, 0, sizeof pads);
+        cfg_defaults(); cfg.home_release_ms = 0; build_maps();
+        g.active = false; g.gpad = false; set_mode(MODE_KEYBOARD, false);
+        Pad *q = mk(); pads[5] = q;
+        clear(); key_ref(KEY_LEFTMETA, 1); btn_ref(BTN_LEFT, 1);               /* simuliert: Loslassen ging verloren */
+        CHECK(outputs_held(), "haengende Taste wird erkannt");
+        int fx = outputs_audit();
+        CHECK(fx == 2 && has("K125=0") && has("B272=0") && !outputs_held(), "Selbstheilung gibt Super und Linksklick frei (%d) '%s'", fx, rec);
+        /* Eine tatsaechlich gehaltene Taste bleibt unangetastet */
+        clear(); pad_event(q, EV_KEY, BTN_SOUTH, 1); CHECK(outputs_audit() == 0 && kref[KEY_SPACE] == 1, "gehaltene Taste bleibt bestehen");
+        /* Eingabe laengst los, Aktion haengt noch (verlorenes Event) */
+        q->down[I_A] = false; q->src_btn[I_A] = false;
+        clear(); fx = outputs_audit(); CHECK(fx == 1 && has("K57=0") && kref[KEY_SPACE] == 0, "Aktion einer losgelassenen Taste wird freigegeben '%s'", rec);
+        pads[5] = NULL; free(q); memcpy(pads, keep, sizeof pads);
+    }
+
+    /* ───────── Joy-Con: eigenes Layout + einzelner Joy-Con im Gamepad-Modus ───────── */
+    {
+        Pad *keep[MAX_PADS]; memcpy(keep, pads, sizeof pads);
+        memset(pads, 0, sizeof pads);
+        cfg_defaults(); cfg.home_release_ms = 0; build_maps();
+        snprintf(layout_dir, sizeof layout_dir, "/nonexistent-trafkpad-test");
+        cfg_apply_kv("layout", "joycon"); build_maps();
+        CHECK(map_base[I_L1].kind == 2 && map_base[I_L1].code == BTN_RIGHT, "Layout joycon: L1 = Rechtsklick");
+        CHECK(map_base[I_R1].kind == 1 && map_base[I_R1].code == KEY_E && map_base[I_R2].kind == 1 && map_base[I_R2].code == KEY_Q, "Layout joycon: R1 = E, R2 = Q");
+        CHECK(map_base[I_L2].kind == 2 && map_base[I_L2].code == BTN_LEFT, "Layout joycon: L2 bleibt Linksklick");
+        CHECK(map_home[I_L1].kind == 2 && map_home[I_L1].mods == 8 && map_home[I_R1].code == KEY_E && map_home[I_R1].mods == 8 && map_home[I_R2].code == KEY_Q && map_home[I_R2].mods == 8,
+              "Layout joycon: Home-Ebene = Super + dieselbe Taste");
+        { char b[64]; action_str(&map_home[I_L1], b, sizeof b); CHECK(!strcmp(b, "super+mouse:right"), "Anzeige '%s'", b);
+          action_str(&map_home[I_SDL], b, sizeof b); CHECK(!strcmp(b, "super+102nd"), "Diagonale unten-links = '%s'", b); }
+        cfg_apply_kv("layout", "default"); layout_dir[0] = 0; build_maps();
+        CHECK(map_base[I_L1].code == KEY_Q && map_base[I_R1].code == KEY_E, "Standard-Layout unveraendert (L1 = Q, R1 = E)");
+
+        g.active = false; g.gpad = false; set_mode(MODE_KEYBOARD, false);
+        Pad *jl = mk(), *jr = mk(); jl->jc = 1; jr->jc = 2; pads[12] = jl; pads[13] = jr;
+        cfg.jc_dual = false; jc_refresh();
+        set_mode(MODE_GAMEPAD, false);
+        CHECK(jl->grabbed && jr->grabbed, "Gamepad-Modus: beide einzelnen Joy-Cons abgefangen");
+        clear(); jc_event(jl, EV_KEY, BTN_DPAD_LEFT, 1); CHECK(hasf("gb%d=1", BTN_SOUTH), "Einzelner Joy-Con (L) im Gamepad-Modus: linke Taste = A '%s'", rec);
+        jc_event(jl, EV_KEY, BTN_DPAD_LEFT, 0);
+        clear(); jc_event(jl, EV_ABS, ABS_Y, -30000); CHECK(has("ga0:") && !has("K"), "Einzeln im Gamepad-Modus: Stick -> linker Stick des virtuellen Pads '%s'", rec);
+        jc_event(jl, EV_ABS, ABS_Y, 0);
+        clear(); jc_event(jr, EV_KEY, BTN_TR2, 1); CHECK(hasf("gb%d=1", BTN_TR2) && has("ga5:255"), "Einzeln: ZR = RT '%s'", rec);
+        jc_event(jr, EV_KEY, BTN_TR2, 0);
+        clear(); jc_event(jl, EV_KEY, BTN_START + 0, 1); jc_event(jl, EV_KEY, BTN_START + 0, 0);
+        set_mode(MODE_KEYBOARD, false);
+        pads[12] = pads[13] = NULL; free(jl); free(jr); memcpy(pads, keep, sizeof pads);
+        cfg_defaults(); build_maps();
+    }
     printf(fails ? "\n%d FEHLER\n" : "\nalle Tests ok\n", fails);
     return fails != 0;
 }

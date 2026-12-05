@@ -52,6 +52,7 @@ STATE_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/TrafkTux"
 LOG_FILE="${STATE_DIR}/HyprpmSync.log"
 STAMP_FILE="${STATE_DIR}/HyprpmSync.hyprland"   # Hyprland-Version des letzten Laufs
 REMOVED_FILE="${STATE_DIR}/HyprpmSync.removed"  # Repos, die zuletzt nicht gingen
+NOTIFIED_FILE="${STATE_DIR}/HyprpmSync.notified" # Hyprland-Version, fuer die schon "bitte hyprpm update" gemeldet wurde
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
 RETRY_MINUTES=1440
 
@@ -66,6 +67,11 @@ HYPRPM_BIN="${TRAFKTUX_HYPRPM_REAL:-/usr/bin/hyprpm}"
 REPO_URLS=()
 declare -A REPO_PLUGINS=()
 declare -A REMOVED=()
+declare -A REPO_REV=()   # optional festgenagelter Commit je Repo (rev=...)
+declare -A READD=()      # entfernte Repos, die gleich mit rev=... neu hinzugefuegt werden
+declare -A PARTIAL=()    # Repos, bei denen nur ein Teil der Plugins baut
+FAILED_PLUGINS=()        # laut hyprpm nicht gebaute Plugins ("Plugin X failed to build")
+PARTIAL_PLUGINS=()
 declare -A UNCLEAR=()    # Repos, die aus unklarem Grund nicht installiert sind
 declare -A ADD_OUT=()    # Ausgabe von "hyprpm add" je Repo
 LIST_OUT=""
@@ -162,7 +168,7 @@ ensure_sudo() {
     fi
     if [[ -t 0 && -t 1 ]]; then
         log "sudo-Passwort wird fuer hyprpm gebraucht (einmal pro Lauf)."
-        sudo -v || return 1
+        sudo -v || return 2
         start_sudo_keepalive
         setup_sudo_shim
         return 0
@@ -198,13 +204,20 @@ network_ok() {
 }
 
 load_conf() {
-    local url plugins
+    local url rest rev
     [[ -f "${CONF}" ]] || { log "Plugin-Liste fehlt: ${CONF}"; return 1; }
-    while read -r url plugins; do
+    while read -r url rest; do
         [[ -z "${url}" || "${url}" == \#* ]] && continue
-        [[ -n "${plugins}" ]] || { log "Keine Plugins bei ${url}, uebersprungen."; continue; }
+        rev=""
+        if [[ "${rest}" == rev=* ]]; then
+            rev="${rest%% *}"
+            rev="${rev#rev=}"
+            if [[ "${rest}" == *" "* ]]; then rest="${rest#* }"; else rest=""; fi
+        fi
+        [[ -n "${rest}" ]] || { log "Keine Plugins bei ${url}, uebersprungen."; continue; }
         REPO_URLS+=("${url}")
-        REPO_PLUGINS["${url}"]="${plugins}"
+        REPO_PLUGINS["${url}"]="${rest}"
+        [[ -n "${rev}" ]] && REPO_REV["${url}"]="${rev}"
     done < "${CONF}"
     ((${#REPO_URLS[@]})) || { log "Plugin-Liste ist leer."; return 1; }
 }
@@ -247,6 +260,48 @@ plugins_registered() {
     return 0
 }
 
+# hyprpm add, bei festgenageltem Repo mit Commit
+add_repo() {
+    local u="$1"
+    if [[ -n "${REPO_REV[${u}]:-}" ]]; then
+        log "(festgenagelt auf ${REPO_REV[${u}]:0:9})"
+        hp_yes add "${u}" "${REPO_REV[${u}]}"
+    else
+        hp_yes add "${u}"
+    fi
+}
+
+# Merkt sich alle Plugins, fuer die hyprpm "Plugin X failed to build" gemeldet hat
+collect_failed_plugins() {
+    local l
+    while IFS= read -r l; do
+        if [[ "${l}" =~ Plugin[[:space:]]+([^[:space:]]+)[[:space:]]+failed[[:space:]]+to[[:space:]]+build ]]; then
+            FAILED_PLUGINS+=("${BASH_REMATCH[1]}")
+        fi
+    done <<<"$1"
+}
+
+# Entfernt die Plugins eines Repos aus FAILED_PLUGINS (z.B. weil es gleich neu gebaut wird)
+forget_failed_for_repo() {
+    local u="$1" f p keep=()
+    for f in "${FAILED_PLUGINS[@]+"${FAILED_PLUGINS[@]}"}"; do
+        local drop=0
+        for p in ${REPO_PLUGINS[${u}]}; do
+            [[ "${f,,}" == "${p,,}" ]] && drop=1
+        done
+        ((drop)) || keep+=("${f}")
+    done
+    FAILED_PLUGINS=("${keep[@]+"${keep[@]}"}")
+}
+
+plugin_failed() {
+    local f
+    for f in "${FAILED_PLUGINS[@]+"${FAILED_PLUGINS[@]}"}"; do
+        [[ "${f,,}" == "${1,,}" ]] && return 0
+    done
+    return 1
+}
+
 remove_repo() {
     log "Entferne ${1}"
     hp_yes remove "$1"
@@ -263,12 +318,18 @@ sync_plugins() {
     wait_for_hyprland || { log "Es laeuft kein Hyprland. Das Skript muss in der Session laufen."; return 1; }
     load_conf || return 1
     network_ok || { log "Kein Netz, nichts geaendert."; notify "Hyprland Plugins" "Kein Internet"; return 1; }
-    ensure_sudo || {
+    local sudo_rc=0
+    ensure_sudo || sudo_rc=$?
+    if ((sudo_rc == 2)); then
+        log "sudo-Anmeldung fehlgeschlagen (Passwort falsch oder Zeitueberschreitung). Nichts geaendert."
+        notify "Hyprland Plugins" "sudo-Anmeldung fehlgeschlagen"
+        return 1
+    elif ((sudo_rc != 0)); then
         log "hyprpm braucht sudo, und es gibt weder ein gueltiges Ticket noch ein Terminal. Nichts geaendert."
         log "Bitte 'hyprpm update' im Terminal starten."
         notify "Hyprland Plugins" "sudo noetig, hyprpm update im Terminal starten"
         return 1
-    }
+    fi
 
     local key
     key="$(hypr_key)"
@@ -316,12 +377,44 @@ sync_plugins() {
             return 1
         fi
 
+        # Hyprland laedt nach einer ABI-Aenderung KEIN Plugin, solange ein Repo
+        # scheitert ("no plugins will be loaded until every repository updates
+        # successfully"). NUR dann muss das scheiternde Repo raus. Ohne ABI-Aenderung
+        # laedt hyprpm die Plugins, die gebaut haben (z.B. hyprfocus), und nur die
+        # nicht gebauten fehlen: dann bleibt das Repo, und es wird nichts geloescht.
+        if ! grep -qi 'no plugins will be loaded' <<<"${HP_OUT}"; then
+            collect_failed_plugins "${HP_OUT}"
+            # Ein festgenageltes Repo (rev=...), das noch NICHT auf diesem Commit
+            # registriert ist (alte Installation, steht auf dem neuesten Stand), wird
+            # entfernt und gleich mit dem Commit neu hinzugefuegt.
+            for name in "${names[@]}"; do
+                for url in "${REPO_URLS[@]}"; do
+                    repo_matches "${url}" "${name}" || continue
+                    if [[ -n "${REPO_REV[${url}]:-}" ]] && ! grep -qF "${REPO_REV[${url}]}" <<<"${HP_OUT}"; then
+                        log "${url##*/} steht nicht auf dem festgenagelten Commit, wird neu hinzugefuegt."
+                        remove_repo "${url}"
+                        REMOVED["${url}"]=1
+                        READD["${url}"]=1
+                        forget_failed_for_repo "${url}"
+                    fi
+                    break
+                done
+            done
+            log "Teilweise nicht gebaut (Repo bleibt, der Rest laeuft): ${FAILED_PLUGINS[*]:-}"
+            break
+        fi
+
         for name in "${names[@]}"; do
             matched=0
             for url in "${REPO_URLS[@]}"; do
                 if repo_matches "${url}" "${name}"; then
                     remove_repo "${url}"
                     REMOVED["${url}"]=1
+                    # Festgenagelte Repos gleich mit dem Commit neu hinzufuegen, falls
+                    # der gescheiterte Lauf nicht schon auf diesem Commit war
+                    if [[ -n "${REPO_REV[${url}]:-}" ]] && ! grep -qF "${REPO_REV[${url}]}" <<<"${HP_OUT}"; then
+                        READD["${url}"]=1
+                    fi
                     matched=1
                     break
                 fi
@@ -338,48 +431,63 @@ sync_plugins() {
     #    wurden oben von hyprpm update neu gebaut und werden uebersprungen.
     LIST_OUT="$("${HYPRPM_BIN}" list 2>&1 | sed -e 's/\x1b\[[0-9;?]*[a-zA-Z]//g' || true)"
     for url in "${REPO_URLS[@]}"; do
-        [[ -n "${REMOVED[${url}]:-}" ]] && continue
-        if plugins_registered "${url}"; then
+        if [[ -n "${REMOVED[${url}]:-}" ]]; then
+            [[ -n "${READD[${url}]:-}" ]] || continue
+            unset 'REMOVED[$url]'
+        elif plugins_registered "${url}"; then
             log "bereits installiert: ${url##*/}"
             continue
         fi
         log "hyprpm add ${url}"
-        hp_yes add "${url}"
+        add_repo "${url}"
         ADD_OUT["${url}"]="${HP_OUT}"
     done
 
     # 4) Plugins aktivieren.
-    #    Geht eines nicht UND hyprpm meldete beim Hinzufuegen einen Baufehler:
-    #    das ganze Repo wird entfernt. Meldete es keinen Baufehler (z.B. sudo/Netz
+    #    Nicht gebaute Plugins (laut hyprpm "failed to build") werden uebersprungen,
+    #    die anderen des Repos laufen weiter. Baut KEIN Plugin des Repos, wird das
+    #    Repo entfernt. Scheitert das Aktivieren aus unklarem Grund (z.B. sudo/Netz
     #    beim Installieren), wird einmal neu installiert und sonst NICHTS entfernt.
-    local plugin ok
+    local plugin
+    EN_OK=0; EN_SKIP=0; EN_FAIL=0
     enable_all() {
         local u="$1" pl
+        EN_OK=0; EN_SKIP=0; EN_FAIL=0
         for pl in ${REPO_PLUGINS[${u}]}; do
-            if enable_plugin "${pl}"; then
+            if plugin_failed "${pl}"; then
+                log "nicht gebaut, uebersprungen: ${pl}"
+                PARTIAL_PLUGINS+=("${pl}")
+                EN_SKIP=$((EN_SKIP + 1))
+            elif enable_plugin "${pl}"; then
                 log "aktiv: ${pl}"
+                EN_OK=$((EN_OK + 1))
             else
                 log "nicht aktivierbar: ${pl}"
-                return 1
+                EN_FAIL=$((EN_FAIL + 1))
             fi
         done
-        return 0
     }
     for url in "${REPO_URLS[@]}"; do
         [[ -n "${REMOVED[${url}]:-}" ]] && continue
-        if enable_all "${url}"; then
+        collect_failed_plugins "${ADD_OUT[${url}]:-}"
+        enable_all "${url}"
+        if ((EN_FAIL == 0 && EN_OK > 0)); then
             KEPT+=("${url##*/}")
-        elif grep -qi 'failed to build' <<<"${ADD_OUT[${url}]:-}"; then
-            log "${url##*/}: Baufehler beim Installieren gemeldet."
+            ((EN_SKIP)) && PARTIAL["${url}"]=1
+        elif ((EN_FAIL == 0)); then
+            log "${url##*/}: kein Plugin hat gebaut, Repo wird entfernt."
             remove_repo "${url}"
             REMOVED["${url}"]=1
         else
-            log "${url##*/}: kein Baufehler gemeldet, versuche die Installation noch einmal."
-            hp_yes add "${url}"
+            log "${url##*/}: Aktivieren ging nicht, versuche die Installation noch einmal."
+            add_repo "${url}"
             ADD_OUT["${url}"]="${HP_OUT}"
-            if enable_all "${url}"; then
+            collect_failed_plugins "${HP_OUT}"
+            enable_all "${url}"
+            if ((EN_FAIL == 0 && EN_OK > 0)); then
                 KEPT+=("${url##*/}")
-            elif grep -qi 'failed to build' <<<"${ADD_OUT[${url}]:-}"; then
+                ((EN_SKIP)) && PARTIAL["${url}"]=1
+            elif ((EN_FAIL == 0)); then
                 remove_repo "${url}"
                 REMOVED["${url}"]=1
             else
@@ -393,9 +501,9 @@ sync_plugins() {
     log "hyprpm reload"
     hp reload -n
 
-    # Merken, was los war (entfernte UND nicht installierte Repos werden spaeter
-    # beim Login nach 24 h erneut versucht)
-    local removed_names=() unclear_names=()
+    # Merken, was los war (entfernte, teilweise gebaute und nicht installierte Repos
+    # werden spaeter beim Login nach 24 h erneut versucht)
+    local removed_names=() unclear_names=() partial_names=()
     : > "${REMOVED_FILE}"
     for url in "${REPO_URLS[@]}"; do
         if [[ -n "${REMOVED[${url}]:-}" ]]; then
@@ -404,19 +512,28 @@ sync_plugins() {
         elif [[ -n "${UNCLEAR[${url}]:-}" ]]; then
             unclear_names+=("${url##*/}")
             echo "${url}" >> "${REMOVED_FILE}"
+        elif [[ -n "${PARTIAL[${url}]:-}" ]]; then
+            partial_names+=("${url##*/}")
+            echo "${url}" >> "${REMOVED_FILE}"
         fi
     done
     echo "${key}" > "${STAMP_FILE}"
 
     log "Behalten: ${KEPT[*]:-nichts}"
     if ((${#removed_names[@]})); then
-        log "Entfernt (bauen nicht auf dieser Hyprland-Version): ${removed_names[*]}"
+        log "Entfernt (kein Plugin baut auf dieser Hyprland-Version): ${removed_names[*]}"
+    fi
+    if ((${#partial_names[@]})); then
+        log "Teilweise (Rest laeuft): ${partial_names[*]}, nicht gebaut: ${PARTIAL_PLUGINS[*]}"
     fi
     if ((${#unclear_names[@]})); then
         log "Nicht installiert (Grund unklar, siehe Log): ${unclear_names[*]}"
     fi
     if ((${#removed_names[@]})); then
         notify "Hyprland Plugins" "Entfernt: ${removed_names[*]}"
+        clear_error
+    elif ((${#partial_names[@]})); then
+        notify "Hyprland Plugins" "Nicht gebaut: ${PARTIAL_PLUGINS[*]}"
         clear_error
     elif ((${#unclear_names[@]})); then
         notify "Hyprland Plugins" "Nicht installiert: ${unclear_names[*]}"
@@ -468,6 +585,31 @@ main() {
                 clear_error
             fi
             auto_needed || exit 0
+
+            # Im Autostart gibt es kein Terminal, also kein sudo-Passwort. Dann kann
+            # dieser Lauf nichts tun. Nicht bei JEDEM Login erneut versuchen und melden
+            # (der Zeitstempel wird ja nie aufgefrischt): nur wenn sich die Hyprland-
+            # Version geaendert hat, und dann nur EINMAL pro Version einen Hinweis.
+            if ! sudo -n true 2>/dev/null; then
+                local akey astamp anotified
+                akey="$(hypr_key)"
+                astamp="$(cat "${STAMP_FILE}" 2>/dev/null || true)"
+                anotified="$(cat "${NOTIFIED_FILE}" 2>/dev/null || true)"
+                if [[ "${akey}" != "${astamp}" && "${akey}" != "${anotified}" ]]; then
+                    log "Hyprland-Version hat sich geaendert, hyprpm braucht aber das sudo-Passwort: bitte 'hyprpm update' im Terminal starten."
+                    notify "Hyprland Plugins" "Hyprland aktualisiert: hyprpm update im Terminal starten"
+                    echo "${akey}" > "${NOTIFIED_FILE}"
+                fi
+                exit 0
+            fi
+            # Nicht parallel zum Plugin-Laden aus Autostart.lua (hyprpm reload +
+            # hyprctl reload + HyprpmCheck.sh): zwei hyprpm-Prozesse, die gleichzeitig
+            # Plugins laden/entladen, koennen Hyprland zum Absturz bringen.
+            for _i in $(seq 1 30); do
+                [[ -e "${RUNTIME_DIR}/trafktux-hyprpm-load.${HYPRLAND_INSTANCE_SIGNATURE:-none}" ]] && break
+                sleep 2
+            done
+            sleep 20
             if command -v nm-online >/dev/null 2>&1 && ! nm-online -q -t 60; then
                 exit 0   # kein Netz beim Login: beim naechsten Mal wieder
             fi

@@ -1,0 +1,7 @@
+[color "status"]
+    added = "#bdff80"
+    changed = "#f6c890"
+    untracked = "#ffb1a3"
+    deleted = "#e09c95"
+    branch = "#fff495"
+    header = normal

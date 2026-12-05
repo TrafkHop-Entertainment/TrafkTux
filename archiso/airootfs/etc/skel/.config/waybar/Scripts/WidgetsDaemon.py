@@ -19750,14 +19750,16 @@ PAD_DEFAULTS = {
     "enabled": "true", "start_active": "true", "wii_roll": "true", "wii_rumble": "true", "wii_edge": "3", "wii_autoconnect": "true",
     "toggle_combo": "L1+R1+SELECT+START", "toggle_hold_ms": "1000",
     "left_stick": "wasd", "swap_ab": "false", "scroll_invert": "false",
-    "swap_xy": "false", "swap_dpad": "false", "shift_btn": "R3", "mouse_stick": "right", "mouse_speed": "900", "mouse_curve": "1.8", "mouse_deadzone": "0.12",
-    "scroll_speed": "1500",
+    "swap_xy": "false", "swap_dpad": "false", "mouse_stick": "right", "mouse_speed": "900", "mouse_curve": "1.8", "mouse_deadzone": "0.12",
+    "scroll_speed": "800",
     "rumble": "true", "notify": "true", "sounds": "true",
     "wii_pointer": "true", "wii_smooth": "3", "wii_flip_x": "true", "wii_flip_y": "false",
     "wii_nunchuk_flip_y": "true", "wii_area": "all", "wii_rect": "0 0 1 1",
     "layout": "default", "wii_mons": "",
     "wii_mode": "abs", "wii_rel_scale": "2500",
     "wii_toggle_combo": "START+SELECT", "wii_mode_combo": "A+B", "wii_mode_hold_ms": "600", "wii_cur": "",
+    "joycon_mode": "dual", "jc_gyro": "hold", "jc_gyro_side": "right", "jc_gyro_button": "R2", "jc_gyro_speed": "20",
+    "jc_gyro_flip_x": "false", "jc_gyro_flip_y": "false", "jc_toggle_combo": "L1+R1", "jc_layout": "horizontal", "jc_aim_ms": "220", "jc_roll_gate": "20", "jc_roll_angle": "40", "jc_roll_learn": "true", "stick_threshold": "0.5", "diag_grace_ms": "70",
 }
 PAD_COMBOS = (
     ("L1+R1+SELECT+START", "L1+R1+Sel+Start"),
@@ -19765,6 +19767,8 @@ PAD_COMBOS = (
     ("SELECT+START+L3+R3", "Sel+Start+L3+R3"),
     ("L1+R1+SELECT",       "L1+R1+Sel"),
 )
+
+PAD_OBSOLETE_KEYS = {"shift_btn"}          # entfernte Einstellungen: werden nicht mehr zurueckgeschrieben (der Daemon ignoriert sie ohnehin)
 
 def _pad_cfg_read() -> dict:
     cfg = dict(PAD_DEFAULTS)
@@ -19789,7 +19793,7 @@ def _pad_cfg_write(cfg: dict) -> None:
         extra = []
         for line in PAD_CONF.read_text().splitlines():
             key = line.split("#", 1)[0].split("=", 1)[0].strip()
-            if "=" in line and key and key not in PAD_DEFAULTS and not line.lstrip().startswith("#"):
+            if "=" in line and key and key not in PAD_DEFAULTS and key not in PAD_OBSOLETE_KEYS and not line.lstrip().startswith("#"):
                 extra.append(line.strip())
         if extra:
             lines += ["", "# Manuell ergaenzt (bleibt beim Speichern erhalten)"] + extra
@@ -19934,9 +19938,12 @@ def _pad_subtabs(win: Gtk.Window, items: list) -> Gtk.Box:
 PAD_LAYOUT_DIR = PAD_DIR / "layouts"
 PAD_INPUTS_ALL = ["A", "B", "X", "Y", "L1", "R1", "L2", "R2", "SELECT", "START", "L3", "R3",
                   "DU", "DD", "DL", "DR", "SLU", "SLD", "SLL", "SLR"]
+PAD_DIAG = ["SUL", "SUR", "SDR", "SDL", "DUL", "DUR", "DDR", "DDL"]          # Diagonalen: nur Home-Ebene
 PAD_INPUT_LABEL = {"SELECT": "Select", "START": "Start", "DU": "D-pad up", "DD": "D-pad down",
                    "DL": "D-pad left", "DR": "D-pad right", "SLU": "Left stick ↑", "SLD": "Left stick ↓",
-                   "SLL": "Left stick ←", "SLR": "Left stick →", "L3": "L3 (stick click)", "R3": "R3 (stick click)"}
+                   "SLL": "Left stick ←", "SLR": "Left stick →", "L3": "L3 (stick click)", "R3": "R3 (stick click)",
+                   "SUL": "Left stick ↖ (diagonal)", "SUR": "Left stick ↗ (diagonal)", "SDR": "Left stick ↘ (diagonal)", "SDL": "Left stick ↙ (diagonal)",
+                   "DUL": "D-pad ↖ (diagonal)", "DUR": "D-pad ↗ (diagonal)", "DDR": "D-pad ↘ (diagonal)", "DDL": "D-pad ↙ (diagonal)"}
 PAD_KEY_CATS = [
     ("Letters", [c for c in "abcdefghijklmnopqrstuvwxyz"]),
     ("0-9", [c for c in "1234567890"]),
@@ -19953,11 +19960,41 @@ PAD_KEY_PRETTY = {"mouse:left": "LMB", "mouse:right": "RMB", "mouse:middle": "MM
                   "previoussong": "Prev", "brightnessup": "Bri+", "brightnessdown": "Bri-", "backspace": "Bksp",
                   "pageup": "PgUp", "pagedown": "PgDn", "delete": "Del", "insert": "Ins", "escape": "Esc"}
 
+# Zweites Standard-Layout fuer Joy-Cons (muss zu JOYCON_LAYOUT in TrafkPad.c passen): L = Rechtsklick, R = E, ZR = Q;
+# Home-Ebene = Super + dieselbe Taste (Super+Rechtsklick = Fenster skalieren, Super+E/Q = Diagonal-Fokus)
+PAD_JOYCON_PRESET = {"base.L1": "mouse:right", "base.R1": "e", "base.R2": "q",
+                     "home.L1": "super+mouse:right", "home.R1": "super+e", "home.R2": "super+q"}
+PAD_BUILTIN_LAYOUTS = ("default", "joycon")
+
+def _pad_layouts_ensure() -> None:
+    """layouts/joycon.conf anlegen, falls sie fehlt (der Daemon hat das Layout auch eingebaut; die Datei macht es bearbeitbar)."""
+    try:
+        if not (PAD_LAYOUT_DIR / "joycon.conf").exists():
+            PAD_LAYOUT_DIR.mkdir(parents=True, exist_ok=True)
+            lines = ["# TrafkPad layout 'joycon' - 2nd standard layout for Joy-Cons: L = right click, R = E, ZR = Q.",
+                     "# Home layer = Super + the same key. Written by the widgets; edit via Mapping > Layouts."]
+            lines += [f"{k} = {v}" for k, v in PAD_JOYCON_PRESET.items()]
+            atomic_write_text(PAD_LAYOUT_DIR / "joycon.conf", "\n".join(lines) + "\n")
+    except Exception as e:
+        print(f"widgets_daemon: joycon-Layout: {e}", file=sys.stderr)
+
+def _pad_super_of(v: str):
+    """Belegung 'taste' -> 'super+taste' (None = nicht sinnvoll, z.B. Modifier allein oder Scrollen). 'none' bleibt 'none'."""
+    v = (v or "").strip().lower()
+    if v in ("", "none"):
+        return "none"
+    if v in ("shift", "ctrl", "alt", "super") or v.startswith("scroll:"):
+        return None
+    parts = v.split("+")
+    if "super" in parts[:-1]:
+        return v
+    return "super+" + v
+
 def _pad_layout_names() -> list:
-    names = ["default"]
+    names = ["default", "joycon"]
     try:
         for f in sorted(PAD_LAYOUT_DIR.glob("*.conf")):
-            if f.stem != "default" and f.stem not in names:
+            if f.stem not in names:
                 names.append(f.stem)
     except Exception:
         pass
@@ -19971,6 +20008,9 @@ def _pad_layout_read(name: str) -> dict:
             if "=" in line:
                 k, v = line.split("=", 1)
                 out[k.strip()] = v.strip()
+    except FileNotFoundError:
+        if name == "joycon":
+            return dict(PAD_JOYCON_PRESET)
     except Exception:
         pass
     return out
@@ -19978,6 +20018,8 @@ def _pad_layout_read(name: str) -> dict:
 def _pad_layout_write(name: str, data: dict) -> None:
     PAD_LAYOUT_DIR.mkdir(parents=True, exist_ok=True)
     path = PAD_LAYOUT_DIR / f"{name}.conf"
+    if not data and name == "joycon":
+        data = dict(PAD_JOYCON_PRESET)                # "Reset" bringt das Joy-Con-Layout auf seine Voreinstellung zurueck
     if not data and name != "default":
         # leeres Layout bleibt als Datei bestehen (sonst verschwindet es aus der Liste)
         atomic_write_text(path, "# TrafkPad layout (only overrides of the built-in mapping)\n")
@@ -20030,9 +20072,10 @@ PAD_COMBO_INPUTS = [("L1", "L1"), ("R1", "R1"), ("L2", "L2"), ("R2", "R2"), ("SE
 WII_COMBO_INPUTS = [("L2", "A"), ("R2", "B"), ("A", "1"), ("B", "2"), ("START", "+"), ("SELECT", "−"),
                     ("DU", "↑"), ("DD", "↓"), ("DL", "←"), ("DR", "→"), ("L1", "Z"), ("R1", "C")]
 PAD_MAP_PAD = ["A", "B", "X", "Y", "L1", "R1", "L2", "R2", "SELECT", "START", "L3", "R3",
-               "DU", "DD", "DL", "DR", "SLU", "SLD", "SLL", "SLR", "E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8"]
+               "DU", "DD", "DL", "DR", "SLU", "SLD", "SLL", "SLR", "SUL", "SUR", "SDR", "SDL", "DUL", "DUR", "DDR", "DDL",
+               "E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8"]
 PAD_MAP_WII = ["L2", "R2", "A", "B", "START", "SELECT", "DU", "DD", "DL", "DR", "L1", "R1", "SLU", "SLD", "SLL", "SLR"]
-PAD_PROTO_NEEDED = 7
+PAD_PROTO_NEEDED = 10
 # Gamepad-Modus der Wiimote: Ausgaben des virtuellen Gamepads (Name im Layout, Beschriftung, Gruppe fuer das Menue)
 PAD_GP_OUTPUTS = [
     ("Buttons", [("a", "A"), ("b", "B"), ("x", "X"), ("y", "Y"), ("lb", "LB"), ("rb", "RB"), ("lt", "LT (trigger)"), ("rt", "RT (trigger)"),
@@ -20197,7 +20240,7 @@ def _pad_popup(win: Gtk.Window, title: str) -> tuple:
     pad(box, h=12, v=10)
     return dlg, box
 
-def _pad_capture_action(win: Gtk.Window, label: str):
+def _pad_capture_action(win: Gtk.Window, label: str, quick=()):
     """Popup: Taste oder Tastenkombi druecken (Esc und Super werden mit erfasst). Schliesst nach 5 s ohne
     Eingabe. Rueckgabe: Aktion ("super+q", "mouse:left", "none"), "__default__" (Standard) oder None (Abbruch)."""
     dlg, box = _pad_popup(win, "Bind button")
@@ -20249,8 +20292,15 @@ def _pad_capture_action(win: Gtk.Window, label: str):
     def _show_held():
         allm = [m for m in _MOD_ORDER if m in st["tog"] or m in st["held"]]
         held.set_text((" + ".join(x.capitalize() for x in allm) + " + …") if allm else " ")
+    for q_text, q_val, q_tip in quick:                    # Schnellauswahl (z. B. "Super + Basistaste")
+        qb = btn(q_text, lambda _b, vv=q_val: _finish(_with_mods(vv)), tip=q_tip)
+        qr = hbox(3); qr.set_halign(Gtk.Align.CENTER); qr.pack_start(qb, False, False, 0)
+        box.pack_start(qr, False, False, 0)
     box.pack_start(tab_sep(), False, False, 2)
     _tog_row()
+    mod_cap = Gtk.Label(label="Super / Shift / Ctrl / Alt: click first, then press the key (or pick an entry below)")
+    mod_cap.get_style_context().add_class("caption"); mod_cap.set_line_wrap(True); mod_cap.set_max_width_chars(34); mod_cap.set_justify(Gtk.Justification.CENTER)
+    box.pack_start(mod_cap, False, False, 0)
     box.pack_start(tab_sep(), False, False, 2)
     _row([("LMB", "mouse:left"), ("RMB", "mouse:right"), ("MMB", "mouse:middle")])
     _row([("Scroll ↑", "scroll:up"), ("Scroll ↓", "scroll:down"), ("Scroll ←", "scroll:left"), ("Scroll →", "scroll:right")])
@@ -20392,13 +20442,12 @@ def _pad_extras_parse(txt: str) -> dict:
     for part in (txt or "").split():
         if "=" in part:
             k, v = part.split("=", 1)
-            v = v[4:] if v.startswith("BTN_") else v
-            out[k] = v.replace("_", " ").title()
+            out[k] = v[4:].replace("_", " ").title() if v.startswith("BTN_") else v
     return out
 
 def _pad_status_parse(txt: str) -> dict:
     """status-Zeile des Daemons -> {"on": bool, "pads", "gpads", "wiis", "proto"}; leer = Daemon laeuft nicht."""
-    out = {"on": False, "pads": 0, "gpads": 0, "wiis": 0, "ebtn": 0, "proto": -1, "mode": "off"}
+    out = {"on": False, "pads": 0, "gpads": 0, "wiis": 0, "ebtn": 0, "proto": -1, "mode": "off", "jc": "dual", "jcs": 0, "jcm": 0}
     if not txt or txt.startswith("error"):
         return out
     parts = txt.split()
@@ -20410,7 +20459,9 @@ def _pad_status_parse(txt: str) -> dict:
             k, v = p.split("=", 1)
             if k == "mode" and v in ("keyboard", "gamepad", "off"):
                 out["mode"] = v
-            if k in ("pads", "gpads", "wiis", "ebtn", "proto"):
+            if k == "jc" and v in ("dual", "single"):
+                out["jc"] = v
+            if k in ("pads", "gpads", "wiis", "ebtn", "proto", "jcs", "jcm"):
                 try:
                     out[k] = int(v)
                 except ValueError:
@@ -20492,6 +20543,11 @@ def _build_pad_mapping_tab(win: Gtk.Window, cfg: dict, dev: dict, on_dev) -> Gtk
             v = st["eff"].get(k)
             r.set_text((_pad_pretty_action(v) if v else "?") + ("  ✎" if k in st["over"] else ""))
 
+    def _diag_visible():                                 # Diagonalen gibt es nur in der Home-Ebene
+        for n in PAD_DIAG:
+            if ("pad", n) in rows:
+                rows[("pad", n)][0].set_visible(st["lay"]["pad"] == "home")
+
     def _refresh_pressed():
         for (d, n), (b, r, _l) in rows.items():
             down = st["pressed"].get("wdown" if d == "wii" else "down", set())
@@ -20512,16 +20568,53 @@ def _build_pad_mapping_tab(win: Gtk.Window, cfg: dict, dev: dict, on_dev) -> Gtk
 
     def _bind(d, n):
         lay = st["lay"][d]
-        v = _pad_capture_action(win, f"{_lab(d, n)}  ({'Home layer' if lay == 'home' else 'Base'})")
+        pre = "w" if d == "wii" else ""
+        base_eff = (st["eff"].get(f"{pre}base.{n}") or "").strip()
+        quick = []
+        if base_eff and base_eff.lower() != "none":
+            sup = _pad_super_of(base_eff)
+            if lay == "home":
+                if sup and sup != "none":
+                    quick.append(("Super + base key", sup, f"Home layer = Super + what this button does in the base layer: {_pad_pretty_action(sup)}"))
+                quick.append(("Same as base", base_eff, f"Home layer does exactly what the base layer does: {_pad_pretty_action(base_eff)}"))
+            elif sup and sup != "none" and sup != base_eff:
+                quick.append(("Add Super to this button", sup, f"Keeps the current binding but holds Super with it: {_pad_pretty_action(sup)}"))
+        v = _pad_capture_action(win, f"{_lab(d, n)}  ({'Home layer' if lay == 'home' else 'Base'})", quick)
         if v is None:
             return
         over = _pad_layout_read(st["layout"])
+        if lay == "base":
+            _home_follow(d, n, v, over)
         if v == "__default__":
             over.pop(_key(d, n), None)
         else:
             over[_key(d, n)] = v
         _pad_layout_write(st["layout"], over)
         _reload_daemon()
+
+    def _home_follow(d, n, v, over):
+        """Aendert man eine Taste der Basis-Ebene, folgt die Home-Ebene automatisch als Super + diese Taste - aber nur, wenn die Home-Ebene
+        dort noch nichts Eigenes hat (leer) oder gerade Super + die alte Basis-Taste ist. Sonderfunktionen (F-Tasten fuer Fenster-Aktionen
+        usw.) und eigene Belegungen bleiben unangetastet."""
+        pre = "w" if d == "wii" else ""
+        bkey, hkey = f"{pre}base.{n}", f"{pre}home.{n}"
+        old_base = st["eff"].get(bkey)
+        home_eff = st["eff"].get(hkey)
+        home_over = over.get(hkey)
+        old_super = _pad_super_of(old_base) if old_base else None
+        follows = (home_eff in (None, "", "none")) or (old_super is not None and home_eff == old_super)
+        if home_over is not None and home_over != old_super and home_over not in ("none", ""):
+            follows = False                                   # ausdruecklich eigene Belegung der Home-Ebene
+        if not follows:
+            return
+        if v == "__default__":
+            if home_over is not None and home_over == old_super:
+                over.pop(hkey, None)                          # die mitgezogene Belegung wieder entfernen
+            return
+        new_super = _pad_super_of(v)
+        if new_super is None:
+            return                                            # Modifier allein / Scrollen: nicht mitziehen
+        over[hkey] = new_super
 
     # ── Stick-Modi (Zeigerstick, nur Gamepad) ──
     stick_holder = vbox(2)
@@ -20554,6 +20647,7 @@ def _build_pad_mapping_tab(win: Gtk.Window, cfg: dict, dev: dict, on_dev) -> Gtk
             for n, b in lbtns.items():
                 c = b.get_style_context()
                 c.add_class("active") if n == v else c.remove_class("active")
+            _diag_visible()
             _refresh_buttons()
         for v, text in (("base", "Base"), ("home", "Home layer")):
             b = btn(text, active=(v == st["lay"][d]))
@@ -20578,7 +20672,7 @@ def _build_pad_mapping_tab(win: Gtk.Window, cfg: dict, dev: dict, on_dev) -> Gtk
             b.add(h)
             b.connect("clicked", lambda _b, dd=d, nn=n: _bind(dd, nn))
             rows[(d, n)] = (b, r, l)
-            if n.startswith("E"):
+            if n.startswith("E") or n in PAD_DIAG:
                 b.set_no_show_all(True)
                 b.set_visible(False)
             lst.pack_start(b, False, False, 0)
@@ -20700,7 +20794,7 @@ def _build_pad_mapping_tab(win: Gtk.Window, cfg: dict, dev: dict, on_dev) -> Gtk
         _pad_layout_write(new, dict(_pad_layout_read(st["layout"])))
         _set_layout(new)
     def _delete_layout(_b=None):
-        if st["layout"] == "default":
+        if st["layout"] in PAD_BUILTIN_LAYOUTS:
             return
         try:
             (PAD_LAYOUT_DIR / f"{st['layout']}.conf").unlink()
@@ -20722,7 +20816,7 @@ def _build_pad_mapping_tab(win: Gtk.Window, cfg: dict, dev: dict, on_dev) -> Gtk
         r2 = hbox(4); r2.set_halign(Gtk.Align.CENTER)
         r2.pack_start(btn("New", _new_layout, tip="New layout (copy of the current one)"), False, False, 0)
         dl = btn("Delete", _delete_layout, tip="Delete this layout")
-        dl.set_sensitive(st["layout"] != "default")
+        dl.set_sensitive(st["layout"] not in PAD_BUILTIN_LAYOUTS)
         r2.pack_start(dl, False, False, 0)
         r2.pack_start(btn("Reset", _reset_layout, tip="Remove all your changes in this layout"), False, False, 0)
         lay_holder.pack_start(r2, False, False, 0)
@@ -20745,6 +20839,7 @@ def _build_pad_mapping_tab(win: Gtk.Window, cfg: dict, dev: dict, on_dev) -> Gtk
     tabs, set_vis = _pad_subtabs_dyn(win, [("Normal", _dev_page("pad")), ("Wii", _dev_page("wii")), ("Wii Gamepad", _gp_page()), ("Layouts", p_lay)])
     def _dev_changed():
         set_vis({"Normal": dev["g"] > 0, "Wii": dev["w"] > 0, "Wii Gamepad": dev["w"] > 0})
+        _diag_visible()
         for k in range(1, 9):                                 # Zusatztasten: nur so viele, wie das Pad hat
             b, r, l = rows[("pad", f"E{k}")]
             b.set_visible(k <= dev.get("e", 0))
@@ -20804,7 +20899,7 @@ def _build_pad_combos_tab(win: Gtk.Window, cfg: dict, dev: dict, on_dev, fslider
 
 def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Window) -> None:
     cfg = _pad_cfg_ensure()
-    dev = {"proto": -1, "g": 0, "w": 0, "e": 0, "enames": {}, "on": False}
+    dev = {"proto": -1, "g": 0, "w": 0, "e": 0, "j": 0, "enames": {}, "on": False}
     dev_cbs: list = []
     def on_dev(cb):
         dev_cbs.append(cb)
@@ -20876,7 +20971,7 @@ def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Win
         _pad_ctl({"keyboard": "mode keyboard", "controller": "mode gamepad"}.get(m, "mode off"))
         GLib.timeout_add(250, lambda: (_refresh_status(), False)[1])
     mrow = hbox(4); mrow.set_halign(Gtk.Align.CENTER)
-    for m, text, tip in (("controller", "Controller", "Wiimote + Nunchuk show up as a standard gamepad (real gamepads go straight to the games)"),
+    for m, text, tip in (("controller", "Controller", "Wiimote + Nunchuk (and two Joy-Cons in Dual mode) show up as a standard gamepad (other gamepads go straight to the games)"),
                          ("keyboard", "Keyboard", "Pads act as keyboard and mouse"),
                          ("off", "Off", "TrafkPad ignores all pads")):
         b = btn(text, tip=tip)
@@ -20902,8 +20997,7 @@ def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Win
     f_stk = vbox(6); pad(f_stk, h=4, v=10)
     f_ptr.pack_start(fslider("Pointer speed", 200, 2500, 50, "mouse_speed", "%d", "Mouse pointer speed at full stick (px/s)"), False, False, 0)
     f_ptr.pack_start(fslider("Pointer curve", 1.0, 3.0, 0.1, "mouse_curve", "%.1f", "1 = linear, higher = more precise near the center"), False, False, 0)
-    f_ptr.pack_start(fslider("Dead zone", 0.05, 0.4, 0.01, "mouse_deadzone", "%.2f", "Stick dead zone"), False, False, 0)
-    f_ptr.pack_start(fslider("Scroll speed", 300, 5000, 100, "scroll_speed", "%d", "Scroll speed (Home + right stick)"), False, False, 0)
+    f_ptr.pack_start(fslider("Scroll speed", 20, 2000, 10, "scroll_speed", "%d", "Scroll speed at full stick deflection (Home + right stick) and for buttons bound to Scroll. 120 = one wheel notch per second. Lower = slower; try 400-800 first"), False, False, 0)
     f_ptr.pack_start(hrow(toggle("Invert scroll", "Reverse the scroll direction", "scroll_invert")), False, False, 0)
 
     choice_row("left_stick", (("wasd", "W A S D", "Left stick sends W A S D (same as the launcher)"),
@@ -20920,9 +21014,9 @@ def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Win
         ctx.add_class("active") if on else ctx.remove_class("active")
         _pad_cfg_save_soon(cfg)
     mouseL_btn.connect("clicked", _mouse_left)
-    choice_row("shift_btn", (("R3", "R3", "Home + R3 held: Shift is added to the Home keys and the right stick (scroll) does nothing"),
-                             ("L3", "L3", "Home + L3 held: same, but with the left stick click")),
-               "Shift button (Home layer)", f_stk)
+    f_stk.pack_start(tab_sep(), False, False, 2)
+    f_stk.pack_start(fslider("Dead zone", 0.05, 0.4, 0.01, "mouse_deadzone", "%.2f", "Stick dead zone for the pointer: below this the stick does nothing (raise it if the pointer creeps by itself)"), False, False, 0)
+    f_stk.pack_start(fslider("W A S D threshold", 0.2, 0.9, 0.05, "stick_threshold", "%.2f", "How far the left stick must be pushed before it presses W A S D / arrows"), False, False, 0)
     f_stk.pack_start(tab_sep(), False, False, 2)
     f_stk.pack_start(hrow(swapdp_btn, mouseL_btn), False, False, 0)
     t_feel = _pad_subtabs(win, [("Pointer", f_ptr), ("Sticks", f_stk)])
@@ -20986,6 +21080,63 @@ def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Win
     w_cal.pack_start(cal_lbl, False, False, 0)
     t_wii = _pad_subtabs(win, [("Pointer", w_ptr), ("Calibrate", w_cal)])
 
+
+    # ═════════════ Joy-Con ═════════════
+    j_pg = vbox(6); pad(j_pg, h=4, v=10)
+    choice_row("jc_layout",
+               (("horizontal", "Horizontal", "Single Joy-Con held sideways"),
+                ("horizontal_flip", "Flipped", "Held sideways, turned by 180° (use this if up/down feels reversed)"),
+                ("vertical", "Vertical", "Held upright like a small controller: stick = left stick, L: buttons = D-pad, R: buttons = A B X Y")),
+               "Single: how you hold it", j_pg)
+    choice_row("joycon_mode",
+               (("dual", "Dual", "Left + right Joy-Con act as ONE controller (like a Pro Controller). With only one Joy-Con connected it works as a single one"),
+                ("single", "Single", "Every Joy-Con is its own player, held sideways")),
+               "Joy-Con mode", j_pg)
+    jc_lbl = Gtk.Label()
+    jc_lbl.get_style_context().add_class("caption")
+    jc_lbl.set_halign(Gtk.Align.CENTER)
+    def _jc_now(_b):
+        r = _pad_ctl("jc toggle")
+        cfg["joycon_mode"] = "single" if "single" in r else "dual" if "dual" in r else cfg["joycon_mode"]
+        jc_lbl.set_text(r or "TrafkPad is not running")
+        GLib.timeout_add(300, lambda: (_refresh_status(), False)[1])
+    j_pg.pack_start(hrow(btn("Switch now", _jc_now, tip="Toggle Dual / Single right now (until the next reload; pick it above to keep it)")), False, False, 0)
+    j_pg.pack_start(jc_lbl, False, False, 0)
+    j_pg.pack_start(tab_sep(), False, False, 2)
+    choice_row("jc_gyro",
+               (("off", "Off", "No gyro pointer"),
+                ("hold", "Hold", "Gyro moves the cursor only while the aim button is held. A short tap of that button still works as the normal button"),
+                ("always", "Always", "Gyro always moves the cursor (like a Wiimote)")),
+               "Gyro pointer", j_pg)
+    choice_row("jc_gyro_side",
+               (("right", "Right", "Dual mode: the right Joy-Con is the pointer"),
+                ("left", "Left", "Dual mode: the left Joy-Con is the pointer")),
+               "Pointer Joy-Con (Dual)", j_pg)
+    choice_row("jc_gyro_button",
+               (("R2", "ZR", "ZR: tap = normal button, hold = aim"), ("L2", "ZL", "ZL: tap = normal button, hold = aim"),
+                ("R1", "R", "R: tap = normal button, hold = aim"), ("L1", "L", "L: tap = normal button, hold = aim")),
+               "Aim button (Hold)", j_pg)
+    j_pg.pack_start(fslider("Aim hold time", 0, 600, 10, "jc_aim_ms", "%d", "The pointer follows immediately. Pressed shorter than this (and hardly moved) = normal button press, longer = aiming only. 0 = pure aim button: it NEVER triggers its normal action, only the gyro pointer works", " ms"), False, False, 0)
+    j_pg.pack_start(fslider("Gyro speed", 3, 100, 1, "jc_gyro_speed", "%d", "Pixels per degree of rotation", " px/°"), False, False, 0)
+    j_pg.pack_start(fslider("Roll lock", 0, 100, 1, "jc_roll_gate", "%d", "Twisting the Joy-Con around its pointing axis (turning your wrist) does not move the pointer, even when the twist is slanted. Value = twist speed in degrees/s from which this counts as a roll: lower = reacts sooner, higher = only fast twists, 0 = off", " °/s"), False, False, 0)
+    j_pg.pack_start(fslider("Roll axis tolerance", 5, 60, 1, "jc_roll_angle", "%d", "How far (in degrees) a twist may be off the (learned) roll axis and still count as a roll. Raise it if twisting still moves the pointer; lower it if real aiming gets blocked", "°"), False, False, 0)
+    j_pg.pack_start(hrow(toggle("Learn roll axis", "The roll axis (how your wrist really twists relative to the Joy-Con) is learned automatically while you twist, separately for flat and upright grip. Learned values are lost when the Joy-Con reconnects or TrafkPad restarts", "jc_roll_learn")), False, False, 0)
+    gl_lbl = Gtk.Label(label=" ")
+    gl_lbl.get_style_context().add_class("caption"); gl_lbl.set_halign(Gtk.Align.CENTER)
+    def _gyro_log(_b):
+        r = _pad_ctl("gyrolog on")
+        gl_lbl.set_text(("Recording 60 s: aim and twist, then send /tmp/TrafkPad-gyro.csv" if r.startswith("ok") else (r or "TrafkPad is not running")))
+    gl_btn = btn("Record gyro data (60 s)", _gyro_log, tip="Writes the raw gyro data to /tmp/TrafkPad-gyro.csv for tuning the pointer. Hold the aim button while moving")
+    j_pg.pack_start(hrow(
+        toggle("Flip X", "Mirror the gyro pointer left/right", "jc_gyro_flip_x"),
+        toggle("Flip Y", "Mirror the gyro pointer up/down", "jc_gyro_flip_y")), False, False, 0)
+    j_pg.pack_start(gl_btn, False, False, 0)
+    j_pg.pack_start(gl_lbl, False, False, 0)
+    cap = Gtk.Label(label="Single: stick = WASD, Home and Capture = Home, SL+SR (held) switches the mode.\nDual: like a Pro Controller, right stick = mouse. Gyro works flat or upright and ignores rolling.\nTip: Mapping > Layouts > joycon = second standard layout (L = right click, R = E, ZR = Q).")
+    cap.get_style_context().add_class("caption"); cap.set_line_wrap(True); cap.set_max_width_chars(40); cap.set_justify(Gtk.Justification.CENTER)
+    j_pg.pack_start(cap, False, False, 4)
+    t_jc = j_pg
+
     # ═════════════ Huelle: Tabs + "kein Controller"-Seite ═════════════
     stack = Gtk.Stack()
     stack.set_transition_type(Gtk.StackTransitionType.NONE)
@@ -20996,6 +21147,7 @@ def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Win
     stack.add_named(_build_pad_combos_tab(win, cfg, dev, on_dev, fslider), "combos")
     stack.add_named(t_feel, "feel")
     stack.add_named(t_wii, "wii")
+    stack.add_named(t_jc, "jc")
 
     tab_row = hbox(4); tab_row.set_halign(Gtk.Align.CENTER)
     tab_btns: dict = {}
@@ -21006,7 +21158,7 @@ def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Win
         for n, b in tab_btns.items():
             ctx = b.get_style_context()
             ctx.add_class("active") if n == name else ctx.remove_class("active")
-    for name, tlabel in (("pad", "State"), ("map", "Mapping"), ("combos", "Combos"), ("feel", "Feel"), ("wii", "Wiimote")):
+    for name, tlabel in (("pad", "State"), ("map", "Mapping"), ("combos", "Combos"), ("feel", "Feel"), ("wii", "Wiimote"), ("jc", "Joy-Con")):
         b = btn(tlabel, active=(name == "pad"))
         b.set_no_show_all(True)
         b.connect("clicked", lambda _b, n=name: _switch(n))
@@ -21037,7 +21189,7 @@ def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Win
         s = _pad_status_parse(_pad_ctl("status"))
         if s["ebtn"] != dev["e"]:
             dev["enames"] = _pad_extras_parse(_pad_ctl("extras")) if s["ebtn"] else {}
-        dev.update(proto=s["proto"], g=s["gpads"], w=s["wiis"], e=s["ebtn"], on=s["on"])
+        dev.update(proto=s["proto"], g=s["gpads"], w=s["wiis"], e=s["ebtn"], j=s["jcs"], on=s["on"])
         if s["proto"] < 0:
             none_lbl.set_text("TrafkPad is not running.")
             target = "none"
@@ -21053,9 +21205,10 @@ def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Win
             outer.set_visible_child_name(target)
         _show_mode({"keyboard": "keyboard", "gamepad": "controller"}.get(s["mode"], "off"))
         tab_btns["wii"].set_visible(dev["w"] > 0)
+        tab_btns["jc"].set_visible(dev["j"] > 0)
         for n in ("pad", "map", "combos", "feel"):
             tab_btns[n].set_visible(True)
-        if dev["w"] <= 0 and cur_tab["n"] == "wii":
+        if (dev["w"] <= 0 and cur_tab["n"] == "wii") or (dev["j"] <= 0 and cur_tab["n"] == "jc"):
             _switch("pad")
         for cb in dev_cbs:
             cb()
@@ -21427,6 +21580,7 @@ def main():
     threading.Thread(target=_hypr_active_thread, daemon=True).start()   # Active-Zuordnung (folgt dem Fokus-Monitor)
     in_thread(_hypridle_boot)     # Config anlegen + hypridle starten (statt Autostart.lua)
     in_thread(_pad_binds_ensure)  # HyprlandUserConfigs/ControllerBinds.lua (Controller-Aktionen -> Hyprland)
+    in_thread(_pad_layouts_ensure)  # layouts/joycon.conf (2. Standard-Layout)
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _shutdown)
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT,  _shutdown)
     print(f"widgets_daemon: ready, listening on {SOCK_PATH}", file=sys.stderr)
