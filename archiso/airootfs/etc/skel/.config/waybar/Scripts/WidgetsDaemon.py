@@ -19759,7 +19759,7 @@ PAD_DEFAULTS = {
     "wii_mode": "abs", "wii_rel_scale": "2500",
     "wii_toggle_combo": "START+SELECT", "wii_mode_combo": "A+B", "wii_mode_hold_ms": "600", "wii_cur": "",
     "joycon_mode": "dual", "jc_gyro": "hold", "jc_gyro_side": "right", "jc_gyro_button": "R2", "jc_gyro_speed": "20",
-    "jc_gyro_flip_x": "false", "jc_gyro_flip_y": "false", "jc_toggle_combo": "L1+R1", "jc_layout": "horizontal", "jc_aim_ms": "220", "jc_roll_gate": "20", "jc_roll_angle": "40", "jc_roll_learn": "true", "stick_threshold": "0.5", "diag_grace_ms": "70",
+    "jc_gyro_flip_x": "false", "jc_gyro_flip_y": "false", "jc_toggle_combo": "L1+R1", "jc_layout": "horizontal", "jc_aim_ms": "220", "stick_threshold": "0.5", "diag_grace_ms": "70",
 }
 PAD_COMBOS = (
     ("L1+R1+SELECT+START", "L1+R1+Sel+Start"),
@@ -19768,7 +19768,7 @@ PAD_COMBOS = (
     ("L1+R1+SELECT",       "L1+R1+Sel"),
 )
 
-PAD_OBSOLETE_KEYS = {"shift_btn"}          # entfernte Einstellungen: werden nicht mehr zurueckgeschrieben (der Daemon ignoriert sie ohnehin)
+PAD_OBSOLETE_KEYS = {"shift_btn", "jc_roll_gate", "jc_roll_angle", "jc_roll_learn"}          # entfernte Einstellungen: werden nicht mehr zurueckgeschrieben (der Daemon ignoriert sie ohnehin)
 
 def _pad_cfg_read() -> dict:
     cfg = dict(PAD_DEFAULTS)
@@ -21118,9 +21118,6 @@ def _build_settings_controller(page: Gtk.Box, key: str, label: str, win: Gtk.Win
                "Aim button (Hold)", j_pg)
     j_pg.pack_start(fslider("Aim hold time", 0, 600, 10, "jc_aim_ms", "%d", "The pointer follows immediately. Pressed shorter than this (and hardly moved) = normal button press, longer = aiming only. 0 = pure aim button: it NEVER triggers its normal action, only the gyro pointer works", " ms"), False, False, 0)
     j_pg.pack_start(fslider("Gyro speed", 3, 100, 1, "jc_gyro_speed", "%d", "Pixels per degree of rotation", " px/°"), False, False, 0)
-    j_pg.pack_start(fslider("Roll lock", 0, 100, 1, "jc_roll_gate", "%d", "Twisting the Joy-Con around its pointing axis (turning your wrist) does not move the pointer, even when the twist is slanted. Value = twist speed in degrees/s from which this counts as a roll: lower = reacts sooner, higher = only fast twists, 0 = off", " °/s"), False, False, 0)
-    j_pg.pack_start(fslider("Roll axis tolerance", 5, 60, 1, "jc_roll_angle", "%d", "How far (in degrees) a twist may be off the (learned) roll axis and still count as a roll. Raise it if twisting still moves the pointer; lower it if real aiming gets blocked", "°"), False, False, 0)
-    j_pg.pack_start(hrow(toggle("Learn roll axis", "The roll axis (how your wrist really twists relative to the Joy-Con) is learned automatically while you twist, separately for flat and upright grip. Learned values are lost when the Joy-Con reconnects or TrafkPad restarts", "jc_roll_learn")), False, False, 0)
     gl_lbl = Gtk.Label(label=" ")
     gl_lbl.get_style_context().add_class("caption"); gl_lbl.set_halign(Gtk.Align.CENTER)
     def _gyro_log(_b):

@@ -878,6 +878,11 @@ end
 -- 2. Layout-Wechsel auf "floating" - LayoutSwitcher.sh ruft dafür
 --    hlClampFloatingWindow direkt und synchron auf (s.u.)
 -- Verkleinert nur, vergrößert nie.
+-- Fall 1 klemmt NUR Fenster, die diese Config selbst in den Floating-Modus zwingt.
+-- Fenster, die schon von selbst floaten (Dialoge, Popups, Login-Fenster wie
+-- "Bei Steam anmelden"), behalten ihre eigene Größe: eine Klemmung auf 35 %
+-- quetschte sie zusammen (Buttons versteckt, Grafikfehler). Bei Hyprland steht
+-- floating zum Zeitpunkt von window.open schon fest (Window.cpp, onMap).
 local FLOAT_MAX_FRACTION = 0.35
 
 local function clamp_floating_window(win)
@@ -924,11 +929,19 @@ hl.on("window.open", function(win)
 
     -- Selektor-Format "address:0x..." wie im LayoutSwitcher-Skript.
     -- action="set" statt "toggle": wir wollen zwingend floaten.
+    local forced_float = false
     if is_floating_mode_active() and not win.floating and not is_size_clamp_excluded(win) then
         hl.dispatch(hl.dsp.window.float({
             action = "set",
             window = "address:" .. win.address,
         }))
+        forced_float = true
+    end
+
+    -- Dialoge/Popups, die schon von selbst floaten (win.floating war beim Öffnen
+    -- bereits true), NICHT klemmen: sie behalten die Größe, die die App wollte.
+    if not forced_float then
+        return
     end
 
     -- Frisches Fensterobjekt nachladen: "win" aus dem Event kann

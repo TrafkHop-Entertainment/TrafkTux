@@ -26,7 +26,25 @@ hl.on("hyprland.start", function()
     hl.exec_cmd(
         [=[bash -c 'f="${XDG_RUNTIME_DIR:-/tmp}/trafktux-hyprpm-load.${HYPRLAND_INSTANCE_SIGNATURE}"; [ -e "$f" ] && exit 0; : >"$f"; hyprpm reload -n && sleep 1 && hyprctl reload; bash /usr/local/lib/trafktux/HyprpmCheck.sh']=]
     )
-    hl.exec_cmd("xfdesktop")
+    -- xfdesktop mit Watchdog (wie die anderen Daemons unten): startet nach einem
+    -- Absturz bzw. nach "xfdesktop --quit" nach 1s neu. "pgrep ... ||" verhindert,
+    -- dass eine zweite Loop (z.B. nach hyprctl reload, das diesen Hook erneut feuert)
+    -- ins Leere startet. Bewusst KEIN pkill -f im selben Aufruf (siehe TrafkPad
+    -- weiter unten: die Kommandozeile enthaelt den Loop-Namen selbst).
+    --
+    -- WICHTIG - Stapelreihenfolge: xfdesktops "desktop"-Layer und hyprpaper liegen
+    -- beide auf Ebene 0 (background); der SPAETER erzeugte liegt oben. Entsteht
+    -- xfdesktops Layer nach hyprpaper (z.B. nach einem xfdesktop-Neustart), deckt er
+    -- das Wallpaper zu. Deshalb stoesst die Loop nach jedem xfdesktop-Start
+    -- "Wallpapers.sh --restack" an: das prueft die Reihenfolge und startet hyprpaper
+    -- (mit denselben Bildern) neu, falls es unten liegt - sonst passiert nichts.
+    hl.exec_cmd(
+        "setsid -f bash -c 'while true; do "
+            .. "if ! pgrep -x xfdesktop >/dev/null; then "
+            .. "\"$HOME/.config/hypr/Wallpapers.sh\" --restack >/dev/null 2>&1 & "
+            .. "xfdesktop; fi; sleep 1; done' XfdesktopLoop "
+            .. ">/dev/null 2>&1 &"
+    )
     hl.exec_cmd("bash /usr/local/lib/trafktux/OptionalSync.sh --watch")
     -- LIVE-ONLY: legt auf dem Live-Medium einen Desktop-/Launcher-Eintrag
     -- "TrafkTux installieren" an (Icon + Exec=calamares). Das Skript

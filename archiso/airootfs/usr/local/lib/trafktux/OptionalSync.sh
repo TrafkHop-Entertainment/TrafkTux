@@ -17,8 +17,16 @@
 #                             Beim Start prueft er ausserdem, ob sich die laufende
 #                             Hyprland-Version geaendert hat (HyprpmSync.sh --auto).
 #   OptionalSync.sh --now     einmal alles Fehlende nachholen (auch zum Wiederholen)
+#   OptionalSync.sh --mark-seen  den aktuellen Stand der Listen als "gesehen" merken,
+#                             ohne etwas zu installieren (kein Lauf beim naechsten Login)
 #
-# Log: ~/.local/state/TrafkTux/OptionalSync.log
+# Wann --watch installiert: NUR wenn sich die Listen aendern (neues/aktualisiertes
+# Metapaket) oder beim allerersten Lauf. Bei einem Neustart/Login wird NIE etwas
+# neu versucht - auch nicht, wenn der letzte Lauf ganz oder teilweise scheiterte
+# (sonst kaemen bei jedem Login dieselben Passwortabfragen und Fehler). Gescheiterte
+# Eintraege stehen in OptionalSync.failed; bewusst wiederholen mit --now.
+#
+# Log: ~/.local/state/TrafkTux/OptionalSync.log (ab 2 MB wird er zu .log.old)
 
 set -uo pipefail
 
@@ -36,14 +44,21 @@ HYPRPM_SYNC="/usr/local/lib/trafktux/HyprpmSync.sh"
 MIRROR_SYNC="/usr/local/lib/trafktux/MirrorSync.sh"
 VERBOSE=0
 
+FAILED_FILE="${STATE_DIR}/OptionalSync.failed"
+
 mkdir -p "${STATE_DIR}"
 touch "${DONE_FILE}"
+
+# Log nicht endlos wachsen lassen (die Build-Ausgaben von pamac sind gross)
+if [[ -f "${LOG_FILE}" ]] && (($(stat -c %s "${LOG_FILE}" 2>/dev/null || echo 0) > 2097152)); then
+    mv -f "${LOG_FILE}" "${LOG_FILE}.old"
+fi
 
 FAILED=()
 RELOGIN=0
 TODO_REPO=(); TODO_AUR=(); TODO_FLATPAK=(); TODO_GROUP=(); TODO_URL=(); TODO_UPDATE=()
 
-log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "${LOG_FILE}"; }
+log() { printf '[%s] %s\n' "$(date '+%d.%m. %H:%M:%S')" "$*" | tee -a "${LOG_FILE}"; }
 
 # Benachrichtigungen bewusst kurz und schlicht (nur ASCII, keine Zahlen/Pfade).
 # Abschalten: TRAFKTUX_OPTIONAL_NOTIFY=0 (Details stehen immer im Log).
@@ -323,7 +338,7 @@ sync_once() {
     fi
     if ((${#TODO_REPO[@]} + ${#TODO_AUR[@]} + ${#TODO_FLATPAK[@]} + ${#TODO_URL[@]} + ${#TODO_UPDATE[@]} > 0)); then
         if command -v nm-online >/dev/null 2>&1 && ! nm-online -q -t 30; then
-            log "Kein Netz."
+            log "Kein Netz. Spaeter von Hand wiederholen: OptionalSync.sh --now"
             notify "Optionale Pakete" "Kein Internet"
             return 1
         fi
@@ -341,9 +356,11 @@ sync_once() {
 
     if ((${#FAILED[@]})); then
         log "Fehlgeschlagen: ${FAILED[*]}"
+        printf '%s\n' "${FAILED[@]}" > "${FAILED_FILE}"
         notify "Optionale Pakete" "Teilweise fehlgeschlagen, siehe Log"
         return 1
     fi
+    rm -f "${FAILED_FILE}"
 
     local msg="Alles installiert."
     ((RELOGIN)) && msg="${msg} Bitte neu anmelden, damit die neuen Gruppen aktiv werden."
@@ -378,7 +395,10 @@ watch_loop() {
         if [[ "${current}" != "${last}" ]]; then
             sleep 5   # pacman fertig schreiben lassen
             current="$(signature)"
-            run_locked sync_once && echo "${current}" > "${SIG_FILE}"
+            run_locked sync_once
+            # Der Lauf zaehlt IMMER als erledigt, egal wie er ausging: beim naechsten Login
+            # wird nichts neu versucht (nur bei geaenderten Listen oder mit --now).
+            echo "${current}" > "${SIG_FILE}"
             last="${current}"
         fi
         sleep "${POLL_SECONDS}"
@@ -391,14 +411,17 @@ case "${1:---now}" in
         ;;
     --now)
         VERBOSE=1
-        if run_locked sync_once; then
-            signature > "${SIG_FILE}"
-        else
-            exit 1
-        fi
+        run_locked sync_once
+        rc=$?
+        signature > "${SIG_FILE}"
+        ((rc == 0)) || exit 1
+        ;;
+    --mark-seen)
+        signature > "${SIG_FILE}"
+        echo "Aktueller Stand der Listen als gesehen gemerkt."
         ;;
     -h|--help)
-        sed -n '2,21p' "$0"
+        sed -n '2,/^# Log:/p' "$0"
         ;;
     *)
         echo "Unbekannte Option: $1 (siehe --help)" >&2

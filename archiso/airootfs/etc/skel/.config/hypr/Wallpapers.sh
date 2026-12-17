@@ -44,6 +44,11 @@
 # Diagnose der Monitor->xfconf-Zuordnung (nur noch relevant fürs
 # Icon-Layer/die Transparenz, nicht mehr fürs Bild selbst):
 #   ~/.config/hypr/Wallpapers.sh --debug-monitors
+#
+# Stapelreihenfolge hyprpaper <-> xfdesktop (siehe wait_for_xfdesktop_layers()):
+#   ~/.config/hypr/Wallpapers.sh --restack
+# Liegt hyprpaper UNTER xfdesktops "desktop"-Layer, startet --restack hyprpaper
+# neu (gleiche Wallpaper wie vorher), damit es wieder oben liegt.
 
 WALLPAPER_DIR="$HOME/.config/hypr/Wallpapers"
 CHANNEL="xfce4-desktop"
@@ -216,7 +221,9 @@ ensure_xfdesktop_transparent() {
         while IFS= read -r xfkey; do
             local base="/backdrop/screen0/${xfkey}/workspace0"
             set_prop "$base/image-style" int 0   # 0 = Kein Bild (hyprpaper übernimmt)
-            set_prop "$base/color-style" int 0   # 0 = Durchsichtig
+            # color-style: 0 = EINFARBIG (xfdesktop malt dann rgba1, Standard weiss, ueber hyprpaper),
+            # 3 = DURCHSICHTIG (xfdesktop-Quellcode, XfceBackdropColorStyle).
+            set_prop "$base/color-style" int 3   # 3 = Durchsichtig
             wb_log "ensure_xfdesktop_transparent: $mon -> $base"
         done < <(resolve_xfkeys "$mon")
     done
@@ -324,6 +331,56 @@ fi
 # hyprpaper-Anbindung - das eigentliche Hintergrundbild läuft jetzt
 # komplett hierüber, nicht mehr über xfconf.
 # ─────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────
+# Stapelreihenfolge hyprpaper <-> xfdesktop-Backdrop
+# Beide liegen auf Ebene 0 (background). Hyprland haengt neue Layer HINTEN
+# an die Liste, und spaeter erzeugte Layer werden UEBER fruehere gezeichnet
+# (LayerSurface.cpp: emplace_back, Renderer.cpp: Schleife in Listenreihenfolge).
+# Ein "desktop"-Layer von xfdesktop, der NACH hyprpaper entsteht, deckt das
+# Wallpaper deshalb zu (einfarbig weiss bzw. durchsichtig mit Flackern und
+# schwarzen Rechtecken). Loesung: hyprpaper IMMER nach xfdesktop starten.
+# Eine Layer-Regel dafuer gibt es nicht ("order" regelt nur die Platzreservierung).
+# ─────────────────────────────────────────────────────────────────
+
+# Hat jeder Monitor schon seinen "desktop"-Layer (xfdesktop-Backdrop)?
+xfdesktop_layers_ready() {
+    local n_mon n_desk
+    n_mon=$(hyprctl monitors -j 2>/dev/null | jq 'length' 2>/dev/null) || return 1
+    n_desk=$(hyprctl layers 2>/dev/null | grep -c 'namespace: desktop,')
+    [ -n "$n_mon" ] && [ "$n_mon" -gt 0 ] && [ "$n_desk" -ge "$n_mon" ]
+}
+
+# Wartet (max. 10s), bis xfdesktop auf allen Monitoren seinen Layer hat.
+# Gibt 1 zurueck bei Timeout - Aufrufer machen trotzdem weiter (xfdesktop
+# kann auch bewusst aus sein).
+wait_for_xfdesktop_layers() {
+    local t0=$SECONDS
+    while [ $((SECONDS - t0)) -lt 10 ]; do
+        if xfdesktop_layers_ready; then
+            wb_log "wait_for_xfdesktop_layers: bereit nach $((SECONDS - t0))s"
+            return 0
+        fi
+        sleep 0.2
+    done
+    wb_log "wait_for_xfdesktop_layers: Timeout nach 10s (xfdesktop läuft: $(pgrep -x xfdesktop >/dev/null 2>&1 && echo ja || echo nein)) - mache trotzdem weiter"
+    return 1
+}
+
+# Gibt die Monitore aus, auf denen der hyprpaper-Layer VOR (= unter) dem
+# xfdesktop-"desktop"-Layer steht. Quelle: Textausgabe von `hyprctl layers`.
+layers_needing_restack() {
+    hyprctl layers 2>/dev/null | awk '
+        /^Monitor / { mon=$2; sub(/:$/, "", mon); lvl=-1; idx=0; hp[mon]=0; dk[mon]=0; next }
+        /Layer level [0-9]+ \(/ { match($0, /level [0-9]+/); lvl=substr($0, RSTART+6, RLENGTH-6)+0; next }
+        lvl==0 && /namespace: / {
+            idx++
+            if ($0 ~ /namespace: hyprpaper,/) hp[mon]=idx
+            if ($0 ~ /namespace: desktop,/)   dk[mon]=idx
+        }
+        END { for (m in hp) if (hp[m]>0 && dk[m]>0 && hp[m]<dk[m]) print m }
+    '
+}
+
 ensure_hyprpaper_running() {
     wb_log "ensure_hyprpaper_running: start"
     # FIX ("Konnte Wallpaper-Lock nicht bekommen"): pgrep -x prüft nur,
@@ -374,6 +431,8 @@ ensure_hyprpaper_running() {
     # beobachteten Meldung "hängt eine andere Instanz fest?". Deshalb
     # hier explizit `9>&-`, damit der Daemon den fd NICHT erbt.
     # ─────────────────────────────────────────────────────────────
+    # hyprpaper erst NACH xfdesktops "desktop"-Layer starten (siehe oben), damit es oben liegt.
+    wait_for_xfdesktop_layers || true
     (setsid hyprpaper </dev/null >/dev/null 2>&1 9>&- &)
     # ─────────────────────────────────────────────────────────────
     # FIX (Boot-Timing, das eigentliche "kein Wallpaper beim Start"-
@@ -481,6 +540,50 @@ hyprpaper_unload_unused() {
 
     printf '%s\n' "${KEEP_IMAGES[@]}" > "$HYPRPAPER_LOADED_STATE"
 }
+
+# ─────────────────────────────────────────────────────────────────
+# hyprpaper wieder ÜBER xfdesktop legen (siehe "Stapelreihenfolge" oben)
+#   Wallpapers.sh --restack          nur wenn nötig
+#   Wallpapers.sh --restack --force  immer
+# Aufgerufen vom xfdesktop-Watchdog (Autostart.lua) nach jedem xfdesktop-
+# Neustart und von WallpaperHotplug.sh nach neuen Monitoren. Merkt sich die
+# aktuelle Zuordnung (hyprctl hyprpaper listactive), startet hyprpaper neu
+# und setzt exakt dieselben Bilder wieder - nichts wird neu gewürfelt.
+# ─────────────────────────────────────────────────────────────────
+if [ "${1:-}" = "--restack" ]; then
+    wb_log "--restack: start"
+    wait_for_xfdesktop_layers || true
+    mapfile -t _need < <(layers_needing_restack)
+    if [ "${#_need[@]}" -eq 0 ] && [ "${2:-}" != "--force" ]; then
+        wb_log "--restack: Reihenfolge in Ordnung (oder hyprpaper/xfdesktop-Layer fehlen), nichts zu tun"
+        exit 0
+    fi
+    wb_log "--restack: hyprpaper liegt unter xfdesktop auf: ${_need[*]:-(--force)} - starte hyprpaper neu"
+
+    # Aktuelle Zuordnung merken ("MONITOR: /pfad/bild")
+    mapfile -t _assign < <(hyprctl hyprpaper listactive 2>/dev/null)
+
+    pkill -x hyprpaper 2>/dev/null
+    for _i in $(seq 1 30); do
+        pgrep -x hyprpaper >/dev/null 2>&1 || break
+        sleep 0.1
+    done
+
+    ensure_hyprpaper_running || { wb_log "--restack: ENDE exit 1 (hyprpaper startet nicht)"; exit 1; }
+
+    for line in "${_assign[@]}"; do
+        [ -z "$line" ] && continue
+        MON="${line%%: *}"
+        IMAGE="${line#*: }"
+        [ -n "$MON" ] && [ -f "$IMAGE" ] || continue
+        wb_log "--restack: setze $MON -> $IMAGE"
+        hyprpaper_set "$MON" "$IMAGE"
+        KEEP_IMAGES+=("$IMAGE")
+    done
+    hyprpaper_unload_unused
+    wb_log "--restack: ENDE exit 0"
+    exit 0
+fi
 
 # ─────────────────────────────────────────────────────────────────
 # Nur fehlende Monitore füllen (für WallpaperHotplug.sh)

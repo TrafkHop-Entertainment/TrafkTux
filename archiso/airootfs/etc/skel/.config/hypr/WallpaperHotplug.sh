@@ -42,6 +42,12 @@ socat -u UNIX-CONNECT:"$SOCKET" - | while IFS= read -r line; do
             hp_log "fill-missing nach Event: Aufruf"
             "$WALLPAPER_SCRIPT" --fill-missing >/dev/null 2>&1
             hp_log "fill-missing nach Event: fertig, rc=$?"
+            # Neuer Monitor = neue Layer von hyprpaper UND xfdesktop; wer zuerst
+            # entsteht, liegt unten. --restack prueft das und legt hyprpaper
+            # bei Bedarf wieder ueber xfdesktops "desktop"-Layer.
+            hp_log "restack nach Event: Aufruf"
+            "$WALLPAPER_SCRIPT" --restack >/dev/null 2>&1
+            hp_log "restack nach Event: fertig, rc=$?"
             ;;
     esac
 done

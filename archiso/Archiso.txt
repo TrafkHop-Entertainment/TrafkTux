@@ -1,27 +1,27 @@
 .:
-insgesamt 80
-drwxr-xr-x 1 hopx hopx   276 24. Nov 19:46 .
-drwxr-xr-x 1 hopx hopx   168 22. Nov 22:11 ..
+insgesamt 88
+drwxr-xr-x 1 hopx hopx   276  5. Dez 21:07 .
+drwxr-xr-x 1 hopx hopx   168  5. Dez 20:56 ..
 drwxr-xr-x 1 hopx hopx    34 17. Okt 16:20 airootfs
--rw-r--r-- 1 hopx hopx     0 24. Nov 19:46 Archiso.txt
+-rw-r--r-- 1 hopx hopx     0  5. Dez 21:07 Archiso.txt
 -rw-r--r-- 1 hopx hopx    26 11. Okt 00:38 bootstrap_packages
 drwxr-xr-x 1 hopx hopx    12 11. Okt 00:38 efiboot
 drwxr-xr-x 1 hopx hopx    40 11. Okt 00:38 grub
--rw-r--r-- 1 hopx hopx 51614  2. Nov 01:36 ISO.sh
+-rwxr-xr-x 1 hopx hopx 59337  2. Dez 09:11 ISO.sh
 -rw-r--r-- 1 hopx hopx   276 11. Okt 00:38 mkinitcpio.conf
 drwxr-xr-x 1 hopx hopx   174 25. Okt 22:30 OLD
--rw-r--r-- 1 hopx hopx  5156 19. Nov 18:39 OptionalGroups.conf
+-rw------- 1 hopx hopx  6109  1. Dez 16:22 OptionalGroups.conf
 -rw-r--r-- 1 hopx hopx  3931 18. Nov 21:05 packages.x86_64
--rw-r--r-- 1 hopx hopx  3499 19. Okt 22:32 pacman.conf
+-rw-r--r-- 1 hopx hopx  3499 30. Nov 13:41 pacman.conf
 -rw-r--r-- 1 hopx hopx  1356  7. Nov 21:45 profiledef.sh
 drwxr-xr-x 1 hopx hopx   252 11. Okt 00:38 syslinux
 
 ./airootfs:
 insgesamt 0
 drwxr-xr-x 1 hopx hopx  34 17. Okt 16:20 .
-drwxr-xr-x 1 hopx hopx 276 24. Nov 19:46 ..
+drwxr-xr-x 1 hopx hopx 276  5. Dez 21:07 ..
 drwxr-xr-x 1 hopx hopx   8 17. Okt 16:20 boot
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 etc
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 etc
 drwxr-xr-x 1 hopx hopx 190  2. Nov 01:38 opt
 drwxr-xr-x 1 hopx hopx  42  6. Nov 11:06 root
 drwxr-xr-x 1 hopx hopx  20 11. Okt 00:38 usr
@@ -130,7 +130,7 @@ drwxr-xr-x 1 hopx hopx     64 19. Okt 00:20 ..
 
 ./airootfs/etc:
 insgesamt 32
-drwxr-xr-x 1 hopx hopx  512 11. Nov 22:40 .
+drwxr-xr-x 1 hopx hopx  512 30. Nov 13:41 .
 drwxr-xr-x 1 hopx hopx   34 17. Okt 16:20 ..
 drwxr-xr-x 1 hopx hopx   38 17. Okt 16:20 avahi
 drwxr-xr-x 1 hopx hopx   20 11. Nov 22:40 bluetooth
@@ -146,7 +146,7 @@ drwxr-xr-x 1 hopx hopx   66 19. Okt 00:18 modprobe.d
 drwxr-xr-x 1 hopx hopx   46 11. Nov 22:40 modules-load.d
 -rw-r--r-- 1 hopx hopx  748 11. Okt 00:38 motd
 drwxr-xr-x 1 hopx hopx   12 17. Okt 16:20 NetworkManager
--rw-r--r-- 1 hopx hopx 3239 11. Okt 21:07 pacman.conf
+-rw-r--r-- 1 hopx hopx 3154 30. Nov 13:41 pacman.conf
 drwxr-xr-x 1 hopx hopx   10 17. Okt 16:20 pacman.d
 -rw-r--r-- 1 hopx hopx 1235 11. Okt 00:38 pamac.conf
 drwxr-xr-x 1 hopx hopx  316 19. Okt 00:18 pam.d
@@ -166,7 +166,7 @@ drwxr-xr-x 1 hopx hopx   44 17. Okt 16:20 xdg
 ./airootfs/etc/avahi:
 insgesamt 0
 drwxr-xr-x 1 hopx hopx  38 17. Okt 16:20 .
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 ..
 drwxr-xr-x 1 hopx hopx  36 19. Okt 00:18 avahi-daemon.conf.d
 
 ./airootfs/etc/avahi/avahi-daemon.conf.d:
@@ -178,13 +178,13 @@ drwxr-xr-x 1 hopx hopx 38 17. Okt 16:20 ..
 ./airootfs/etc/bluetooth:
 insgesamt 4
 drwxr-xr-x 1 hopx hopx  20 11. Nov 22:40 .
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 ..
 -rw-r--r-- 1 hopx hopx 214 11. Nov 22:35 input.conf
 
 ./airootfs/etc/calamares:
 insgesamt 8
 drwxr-xr-x 1 hopx hopx   62 31. Okt 04:21 .
-drwxr-xr-x 1 hopx hopx  512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx  512 30. Nov 13:41 ..
 drwxr-xr-x 1 hopx hopx   16 17. Okt 16:20 branding
 drwxr-xr-x 1 hopx hopx  816 31. Okt 04:21 modules
 lrwxrwxrwx 1 hopx hopx   24 11. Okt 00:38 qml -> /usr/share/calamares/qml
@@ -239,7 +239,7 @@ drwxr-xr-x 1 hopx hopx   62 31. Okt 04:21 ..
 ./airootfs/etc/default:
 insgesamt 12
 drwxr-xr-x 1 hopx hopx   28 16. Nov 12:26 .
-drwxr-xr-x 1 hopx hopx  512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx  512 30. Nov 13:41 ..
 -rw-r--r-- 1 hopx hopx 2951 24. Okt 21:03 grub
 -rw-r--r-- 1 hopx hopx  248 11. Okt 00:38 ufw
 -rw-r--r-- 1 hopx hopx   19 16. Nov 12:26 useradd
@@ -247,34 +247,34 @@ drwxr-xr-x 1 hopx hopx  512 11. Nov 22:40 ..
 ./airootfs/etc/grub.d:
 insgesamt 20
 drwxr-xr-x 1 hopx hopx    34 19. Okt 00:18 .
-drwxr-xr-x 1 hopx hopx   512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx   512 30. Nov 13:41 ..
 -rwxr-xr-x 1 hopx hopx 12632 11. Okt 00:38 10_linux
 -rwxr-xr-x 1 hopx hopx   416 11. Okt 00:38 40_custom
 
 ./airootfs/etc/mkinitcpio.conf.d:
 insgesamt 4
 drwxr-xr-x 1 hopx hopx  24 17. Okt 21:23 .
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 ..
 -rw-r--r-- 1 hopx hopx 211 17. Okt 21:23 archiso.conf
 
 ./airootfs/etc/modprobe.d:
 insgesamt 8
 drwxr-xr-x 1 hopx hopx  66 19. Okt 00:18 .
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 ..
 -rw-r--r-- 1 hopx hopx 380 11. Okt 00:38 broadcom-wl.conf
 -rw-r--r-- 1 hopx hopx 272 11. Okt 00:38 nvidia-power.conf
 
 ./airootfs/etc/modules-load.d:
 insgesamt 8
 drwxr-xr-x 1 hopx hopx  46 11. Nov 22:40 .
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 ..
 -rw-r--r-- 1 hopx hopx 383 11. Okt 00:38 i2c-dev.conf
 -rw-r--r-- 1 hopx hopx   7  7. Nov 18:41 uinput.conf
 
 ./airootfs/etc/NetworkManager:
 insgesamt 0
 drwxr-xr-x 1 hopx hopx  12 17. Okt 16:20 .
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 ..
 drwxr-xr-x 1 hopx hopx  16 19. Okt 00:18 conf.d
 
 ./airootfs/etc/NetworkManager/conf.d:
@@ -286,7 +286,7 @@ drwxr-xr-x 1 hopx hopx 12 17. Okt 16:20 ..
 ./airootfs/etc/pacman.d:
 insgesamt 0
 drwxr-xr-x 1 hopx hopx  10 17. Okt 16:20 .
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 ..
 drwxr-xr-x 1 hopx hopx 222 19. Okt 00:18 hooks
 
 ./airootfs/etc/pacman.d/hooks:
@@ -301,7 +301,7 @@ drwxr-xr-x 1 hopx hopx  10 17. Okt 16:20 ..
 ./airootfs/etc/pam.d:
 insgesamt 68
 drwxr-xr-x 1 hopx hopx  316 19. Okt 00:18 .
-drwxr-xr-x 1 hopx hopx  512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx  512 30. Nov 13:41 ..
 -rw-r--r-- 1 hopx hopx  126 11. Okt 00:38 hyprlock
 -rw-r--r-- 1 hopx hopx  222 11. Okt 00:38 login
 -rw-r--r-- 1 hopx hopx  437 11. Okt 00:38 passwd
@@ -323,13 +323,13 @@ drwxr-xr-x 1 hopx hopx  512 11. Nov 22:40 ..
 ./airootfs/etc/plymouth:
 insgesamt 4
 drwxr-xr-x 1 hopx hopx  28 31. Okt 04:00 .
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 ..
 -rw-r--r-- 1 hopx hopx  23 31. Okt 04:00 plymouthd.conf
 
 ./airootfs/etc/polkit-1:
 insgesamt 0
 drwxr-xr-x 1 hopx hopx  14 17. Okt 16:20 .
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 ..
 drwxr-xr-x 1 hopx hopx  54 19. Okt 00:18 rules.d
 
 ./airootfs/etc/polkit-1/rules.d:
@@ -341,19 +341,19 @@ drwxr-xr-x 1 hopx hopx  14 17. Okt 16:20 ..
 ./airootfs/etc/sddm.conf.d:
 insgesamt 4
 drwxr-xr-x 1 hopx hopx  20 19. Okt 00:18 .
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 ..
 -rw-r--r-- 1 hopx hopx  25 11. Okt 00:38 theme.conf
 
 ./airootfs/etc/security:
 insgesamt 4
 drwxr-xr-x 1 hopx hopx  28 19. Okt 00:18 .
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 ..
 -rw-r--r-- 1 hopx hopx 968 24. Okt 19:55 pwquality.conf
 
 ./airootfs/etc/skel:
 insgesamt 8
 drwxr-xr-x 1 hopx hopx 100 16. Nov 13:18 .
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 ..
 -rw-r--r-- 1 hopx hopx 137 11. Okt 00:38 .bash_profile
 drwxr-xr-x 1 hopx hopx 414 19. Nov 15:07 .config
 drwxr-xr-x 1 hopx hopx  10 11. Okt 00:38 .local
@@ -383,7 +383,7 @@ drwxr-xr-x 1 hopx hopx  124 19. Okt 00:18 swaync
 drwxr-xr-x 1 hopx hopx   52 19. Okt 00:18 Thunar
 drwxr-xr-x 1 hopx hopx  104 13. Nov 09:06 TrafkTuxBar
 drwxr-xr-x 1 hopx hopx  130 13. Nov 09:07 TrafkTuxLauncher
-drwxr-xr-x 1 hopx hopx  132 23. Nov 20:30 TrafkTuxPad
+drwxr-xr-x 1 hopx hopx  132  5. Dez 20:57 TrafkTuxPad
 drwxr-xr-x 1 hopx hopx   26 22. Okt 19:30 TrafkTuxScripts
 drwxr-xr-x 1 hopx hopx    8 17. Okt 16:20 VSCodium
 drwxr-xr-x 1 hopx hopx   56 19. Okt 00:18 waybar
@@ -457,7 +457,7 @@ insgesamt 480
 drwxr-xr-x 1 hopx hopx    422 13. Nov 09:07 .
 drwxr-xr-x 1 hopx hopx    414 19. Nov 15:07 ..
 drwxr-xr-x 1 hopx hopx     68 17. Okt 16:20 BUILD
-drwxr-xr-x 1 hopx hopx    186 22. Nov 13:36 HyprlandConfigs
+drwxr-xr-x 1 hopx hopx    186 27. Nov 21:45 HyprlandConfigs
 -rw-r--r-- 1 hopx hopx    906 10. Okt 17:55 hyprland.lua
 -rw-r--r-- 1 hopx hopx  61198 11. Okt 00:44 hyprlandOLD.lua
 -rw-r--r-- 1 hopx hopx   1722 11. Okt 00:38 hyprlock.conf
@@ -693,16 +693,16 @@ drwxr-xr-x 1 hopx hopx  100 19. Okt 00:18 ..
 
 ./airootfs/etc/skel/.config/hypr/HyprlandConfigs:
 insgesamt 96
-drwxr-xr-x 1 hopx hopx   186 22. Nov 13:36 .
+drwxr-xr-x 1 hopx hopx   186 27. Nov 21:45 .
 drwxr-xr-x 1 hopx hopx   422 13. Nov 09:07 ..
 -rw-r--r-- 1 hopx hopx  5671 17. Okt 15:31 AppWallpaper.lua
--rw-r--r-- 1 hopx hopx 13367 21. Nov 20:38 Autostart.lua
+-rw-r--r-- 1 hopx hopx 14392 27. Nov 21:43 Autostart.lua
 -rw-r--r-- 1 hopx hopx 44437 22. Nov 13:35 Controls.lua
 -rw-r--r-- 1 hopx hopx  1902 12. Okt 14:08 Devices.lua
 -rw-r--r-- 1 hopx hopx  2889 17. Okt 01:16 Display.lua
 -rw-r--r-- 1 hopx hopx  3102 10. Okt 17:51 Layout.lua
--rw-r--r-- 1 hopx hopx  9827 17. Okt 15:47 Looks.lua
--rw-r--r-- 1 hopx hopx  2652 10. Okt 17:52 Plugins.lua
+-rw-r--r-- 1 hopx hopx  9828 27. Nov 10:39 Looks.lua
+-rw-r--r-- 1 hopx hopx  2995 27. Nov 21:39 Plugins.lua
 
 ./airootfs/etc/skel/.config/hypr/Sounds:
 insgesamt 196
@@ -866,12 +866,12 @@ drwxr-xr-x 1 hopx hopx  130 13. Nov 09:07 ..
 -rw-r--r-- 1 hopx hopx 3965 11. Okt 00:38 theme.rasi
 
 ./airootfs/etc/skel/.config/TrafkTuxPad:
-insgesamt 236
-drwxr-xr-x 1 hopx hopx    132 23. Nov 20:30 .
+insgesamt 340
+drwxr-xr-x 1 hopx hopx    132  5. Dez 20:57 .
 drwxr-xr-x 1 hopx hopx    414 19. Nov 15:07 ..
 -rwxr-xr-x 1 hopx hopx    208  7. Nov 18:41 build.sh
--rwxr-xr-x 1 hopx hopx  87000 23. Nov 20:30 TrafkPad
--rw-r--r-- 1 hopx hopx 137996 23. Nov 20:29 TrafkPad.c
+-rwxr-xr-x 1 hopx hopx 104936  5. Dez 20:57 TrafkPad
+-rw-r--r-- 1 hopx hopx 225618  5. Dez 20:55 TrafkPad.c
 -rwxr-xr-x 1 hopx hopx   1167 21. Nov 20:38 wiimote-autoconnect.sh
 -rw-r--r-- 1 hopx hopx   1402 13. Nov 07:07 wiimote-connect.sh
 
@@ -898,12 +898,12 @@ insgesamt 20
 drwxr-xr-x 1 hopx hopx   56 19. Okt 00:18 .
 drwxr-xr-x 1 hopx hopx  414 19. Nov 15:07 ..
 -rw-r--r-- 1 hopx hopx 8758 11. Okt 00:38 config.jsonc
-drwxr-xr-x 1 hopx hopx  388 22. Nov 22:11 Scripts
+drwxr-xr-x 1 hopx hopx  388  5. Dez 20:56 Scripts
 -rw-r--r-- 1 hopx hopx 5721 11. Okt 00:38 style.css
 
 ./airootfs/etc/skel/.config/waybar/Scripts:
-insgesamt 1840
-drwxr-xr-x 1 hopx hopx    388 22. Nov 22:11 .
+insgesamt 1860
+drwxr-xr-x 1 hopx hopx    388  5. Dez 20:56 .
 drwxr-xr-x 1 hopx hopx     56 19. Okt 00:18 ..
 -rw-r--r-- 1 hopx hopx  12067  7. Nov 23:31 Autostart.lua
 -rwxr-xr-x 1 hopx hopx  17208 11. Okt 00:38 FocusFixDaemon
@@ -914,7 +914,7 @@ drwxr-xr-x 1 hopx hopx     56 19. Okt 00:18 ..
 -rw-r--r-- 1 hopx hopx  39036 11. Okt 00:38 ScreenRotationDaemon.c
 -rw-r--r-- 1 hopx hopx   1464 11. Okt 00:38 WidgetsClient.py
 -rw-r--r-- 1 hopx hopx 755531  6. Nov 10:53 WidgetsDaemonOld.py
--rw-r--r-- 1 hopx hopx 964002 22. Nov 22:11 WidgetsDaemon.py
+-rw-r--r-- 1 hopx hopx 985895  5. Dez 20:55 WidgetsDaemon.py
 -rwxr-xr-x 1 hopx hopx  16344 11. Okt 00:38 WidgetsHelperDaemon
 -rw-r--r-- 1 hopx hopx   3661 11. Okt 00:38 WidgetsHelperDaemon.c
 
@@ -1807,7 +1807,7 @@ drwxr-xr-x 1 hopx hopx       58 19. Okt 00:18 ..
 ./airootfs/etc/sudoers.d:
 insgesamt 12
 drwxr-xr-x 1 hopx hopx  66 19. Okt 22:28 .
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 ..
 -rw-r--r-- 1 hopx hopx  79 17. Okt 16:16 00-sudo-timeout
 -rw-r--r-- 1 hopx hopx  35 11. Okt 00:38 99-liveuser
 -rw-r--r-- 1 hopx hopx  35 19. Okt 22:28 g_wheel
@@ -1815,13 +1815,13 @@ drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
 ./airootfs/etc/sysctl.d:
 insgesamt 4
 drwxr-xr-x 1 hopx hopx   52 19. Okt 00:18 .
-drwxr-xr-x 1 hopx hopx  512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx  512 30. Nov 13:41 ..
 -rw-r--r-- 1 hopx hopx 2544 11. Okt 00:38 99-trafktux-hardening.conf
 
 ./airootfs/etc/systemd:
 insgesamt 8
 drwxr-xr-x 1 hopx hopx  160 19. Okt 00:18 .
-drwxr-xr-x 1 hopx hopx  512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx  512 30. Nov 13:41 ..
 drwxr-xr-x 1 hopx hopx   42 19. Okt 00:18 journald.conf.d
 -rw-r--r-- 1 hopx hopx 1802 11. Okt 00:38 logind.conf
 drwxr-xr-x 1 hopx hopx   34 19. Okt 00:18 logind.conf.d
@@ -1885,7 +1885,7 @@ lrwxrwxrwx 1 hopx hopx  35 11. Okt 00:38 trafktux-grub-theme-sync.service -> ../
 ./airootfs/etc/udev:
 insgesamt 0
 drwxr-xr-x 1 hopx hopx  14 17. Okt 16:20 .
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 ..
 drwxr-xr-x 1 hopx hopx 116 19. Nov 15:42 rules.d
 
 ./airootfs/etc/udev/rules.d:
@@ -1899,13 +1899,13 @@ drwxr-xr-x 1 hopx hopx  14 17. Okt 16:20 ..
 ./airootfs/etc/ufw:
 insgesamt 4
 drwxr-xr-x 1 hopx hopx  16 19. Okt 00:18 .
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 ..
 -rw-r--r-- 1 hopx hopx  25 11. Okt 00:38 ufw.conf
 
 ./airootfs/etc/xdg:
 insgesamt 0
 drwxr-xr-x 1 hopx hopx  44 17. Okt 16:20 .
-drwxr-xr-x 1 hopx hopx 512 11. Nov 22:40 ..
+drwxr-xr-x 1 hopx hopx 512 30. Nov 13:41 ..
 drwxr-xr-x 1 hopx hopx  28 19. Okt 00:18 reflector
 drwxr-xr-x 1 hopx hopx  18 19. Okt 00:18 swaync
 drwxr-xr-x 1 hopx hopx  20 19. Okt 00:18 tumbler
@@ -1934,7 +1934,7 @@ drwxr-xr-x 1 hopx hopx  190  2. Nov 01:38 .
 drwxr-xr-x 1 hopx hopx   34 17. Okt 16:20 ..
 drwxr-xr-x 1 hopx hopx   64 19. Okt 00:20 trafktux-grub-theme
 drwxr-xr-x 1 hopx hopx    0  2. Nov 02:34 trafktux-hyprpm-cache
-drwxr-xr-x 1 hopx hopx 2578  2. Nov 01:38 TrafkTuxOptional
+drwxr-xr-x 1 hopx hopx 2444 30. Nov 13:42 TrafkTuxOptional
 drwxr-xr-x 1 hopx hopx  190  2. Nov 01:37 trafktux-pacman-sync-cache
 drwxr-xr-x 1 hopx hopx    0  2. Nov 02:34 trafktux-repo
 
@@ -2028,35 +2028,37 @@ drwxr-xr-x 1 hopx hopx   0  2. Nov 02:34 .
 drwxr-xr-x 1 hopx hopx 190  2. Nov 01:38 ..
 
 ./airootfs/opt/TrafkTuxOptional:
-insgesamt 464
-drwxr-xr-x 1 hopx hopx  2578  2. Nov 01:38 .
+insgesamt 504
+drwxr-xr-x 1 hopx hopx  2444 30. Nov 13:42 .
 drwxr-xr-x 1 hopx hopx   190  2. Nov 01:38 ..
--rw-r--r-- 1 hopx hopx 17096  2. Nov 01:37 TrafkTuxOptional-AndroidMirroring-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17084  2. Nov 01:37 TrafkTuxOptional-Archiso-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17414  2. Nov 01:37 TrafkTuxOptional-BambuStudio-2026.11.02-1-any.pkg.tar.zst
-lrwxrwxrwx 1 hopx hopx    26  2. Nov 01:38 TrafkTuxOptional.db -> TrafkTuxOptional.db.tar.gz
--rw-r--r-- 1 hopx hopx  4120  2. Nov 01:38 TrafkTuxOptional.db.tar.gz
--rw-r--r-- 1 hopx hopx 17608  2. Nov 01:37 TrafkTuxOptional-Docker-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17699  2. Nov 01:37 TrafkTuxOptional-Emulators-2026.11.02-1-any.pkg.tar.zst
-lrwxrwxrwx 1 hopx hopx    29  2. Nov 01:38 TrafkTuxOptional.files -> TrafkTuxOptional.files.tar.gz
--rw-r--r-- 1 hopx hopx  4745  2. Nov 01:38 TrafkTuxOptional.files.tar.gz
--rw-r--r-- 1 hopx hopx 17458  2. Nov 01:37 TrafkTuxOptional-GameLaunchers-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17616  2. Nov 01:37 TrafkTuxOptional-Games-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17406  2. Nov 01:37 TrafkTuxOptional-Ladybird-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17312  2. Nov 01:37 TrafkTuxOptional-Learning-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17442  2. Nov 01:37 TrafkTuxOptional-LsfgVk-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17477  2. Nov 01:37 TrafkTuxOptional-Mega-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17871  2. Nov 01:37 TrafkTuxOptional-MultiMedia-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17438  2. Nov 01:37 TrafkTuxOptional-OpenTabletDriver-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17102  2. Nov 01:37 TrafkTuxOptional-Social-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17431  2. Nov 01:37 TrafkTuxOptional-TheClicker-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17102  2. Nov 01:37 TrafkTuxOptional-Timeshift-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17656  2. Nov 01:37 TrafkTuxOptional-Virtualisation-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17414  2. Nov 01:37 TrafkTuxOptional-Webcamoid-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17530  2. Nov 01:37 TrafkTuxOptional-Work-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17449  2. Nov 01:37 TrafkTuxUpdate-Fast-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17486  2. Nov 01:38 TrafkTuxUpdate-FastFull-2026.11.02-1-any.pkg.tar.zst
--rw-r--r-- 1 hopx hopx 17475  2. Nov 01:38 TrafkTuxUpdate-Full-2026.11.02-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 17741 30. Nov 13:42 TrafkTuxOptional-AndroidMirroring-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 17751 30. Nov 13:42 TrafkTuxOptional-Archiso-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18085 30. Nov 13:42 TrafkTuxOptional-BambuStudio-1.0-1-any.pkg.tar.zst
+lrwxrwxrwx 1 hopx hopx    26 30. Nov 13:42 TrafkTuxOptional.db -> TrafkTuxOptional.db.tar.gz
+-rw-r--r-- 1 hopx hopx  4455 30. Nov 13:42 TrafkTuxOptional.db.tar.gz
+-rw-r--r-- 1 hopx hopx 18249 30. Nov 13:42 TrafkTuxOptional-Docker-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18333 30. Nov 13:42 TrafkTuxOptional-Emulators-1.0-1-any.pkg.tar.zst
+lrwxrwxrwx 1 hopx hopx    29 30. Nov 13:42 TrafkTuxOptional.files -> TrafkTuxOptional.files.tar.gz
+-rw-r--r-- 1 hopx hopx  5181 30. Nov 13:42 TrafkTuxOptional.files.tar.gz
+-rw-r--r-- 1 hopx hopx 18141 30. Nov 13:42 TrafkTuxOptional-GameLaunchers-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18245 30. Nov 13:42 TrafkTuxOptional-Games-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18052 30. Nov 13:42 TrafkTuxOptional-Ladybird-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 17947 30. Nov 13:42 TrafkTuxOptional-Learning-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18100 30. Nov 13:42 TrafkTuxOptional-LsfgVk-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18127 30. Nov 13:42 TrafkTuxOptional-Mega-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18520 30. Nov 13:41 TrafkTuxOptional-MultiMedia-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18108 30. Nov 13:42 TrafkTuxOptional-OpenTabletDriver-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18078 30. Nov 13:41 TrafkTuxOptional-Social-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18087 30. Nov 13:42 TrafkTuxOptional-TheClicker-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 17746 30. Nov 13:42 TrafkTuxOptional-Timeshift-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18304 30. Nov 13:42 TrafkTuxOptional-Virtualisation-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18077 30. Nov 13:42 TrafkTuxOptional-Webcamoid-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18177 30. Nov 13:41 TrafkTuxOptional-Work-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18101 30. Nov 13:42 TrafkTuxUpdate-Fast-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18144 30. Nov 13:42 TrafkTuxUpdate-FastFull-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18132 30. Nov 13:42 TrafkTuxUpdate-Full-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18121 30. Nov 13:42 TrafkTuxUpdate-Hyprpm-1.0-1-any.pkg.tar.zst
+-rw-r--r-- 1 hopx hopx 18117 30. Nov 13:42 TrafkTuxUpdate-Mirrors-1.0-1-any.pkg.tar.zst
 
 ./airootfs/opt/trafktux-pacman-sync-cache:
 insgesamt 9144
@@ -2092,15 +2094,16 @@ drwxr-xr-x 1 hopx hopx 80 25. Okt 23:44 share
 insgesamt 0
 drwxr-xr-x 1 hopx hopx  12 17. Okt 16:20 .
 drwxr-xr-x 1 hopx hopx  20 11. Okt 00:38 ..
-drwxr-xr-x 1 hopx hopx 324  7. Nov 21:46 bin
-drwxr-xr-x 1 hopx hopx  16 17. Okt 16:20 lib
+drwxr-xr-x 1 hopx hopx 336 26. Nov 12:23 bin
+drwxr-xr-x 1 hopx hopx  16 26. Nov 12:23 lib
 
 ./airootfs/usr/local/bin:
-insgesamt 60
-drwxr-xr-x 1 hopx hopx   324  7. Nov 21:46 .
+insgesamt 64
+drwxr-xr-x 1 hopx hopx   336 26. Nov 12:23 .
 drwxr-xr-x 1 hopx hopx    12 17. Okt 16:20 ..
 -rwxr-xr-x 1 hopx hopx   794 11. Okt 00:38 create-liveuser.sh
 -rwxr-xr-x 1 hopx hopx   199  7. Nov 18:41 hyprlock
+-rwxr-xr-x 1 hopx hopx   978 26. Nov 12:05 hyprpm
 -rwxr-xr-x 1 hopx hopx   693 11. Okt 00:38 Installation_guide
 -rwxr-xr-x 1 hopx hopx  4782 30. Okt 05:22 install-aur-packages.sh
 -rwxr-xr-x 1 hopx hopx  1669 11. Okt 00:38 install-hyprpm-plugins.sh
@@ -2112,18 +2115,21 @@ lrwxrwxrwx 1 hopx hopx    39 11. Okt 00:38 wine64 -> ../lib/trafktux/GameScopeWi
 
 ./airootfs/usr/local/lib:
 insgesamt 0
-drwxr-xr-x 1 hopx hopx  16 17. Okt 16:20 .
+drwxr-xr-x 1 hopx hopx  16 26. Nov 12:23 .
 drwxr-xr-x 1 hopx hopx  12 17. Okt 16:20 ..
-drwxr-xr-x 1 hopx hopx 154  7. Nov 23:40 trafktux
+drwxr-xr-x 1 hopx hopx 234  2. Dez 21:29 trafktux
 
 ./airootfs/usr/local/lib/trafktux:
-insgesamt 64
-drwxr-xr-x 1 hopx hopx   154  7. Nov 23:40 .
-drwxr-xr-x 1 hopx hopx    16 17. Okt 16:20 ..
+insgesamt 112
+drwxr-xr-x 1 hopx hopx   234  2. Dez 21:29 .
+drwxr-xr-x 1 hopx hopx    16 26. Nov 12:23 ..
 -rwxr-xr-x 1 hopx hopx 25208  7. Nov 23:40 GameScopeWineWrapper.sh
+-rwxr-xr-x 1 hopx hopx  3287 27. Nov 21:40 HyprpmCheck.sh
+-rwxr-xr-x 1 hopx hopx 24869  2. Dez 21:29 HyprpmSync.sh
 -rwxr-xr-x 1 hopx hopx  3095 25. Okt 23:41 LiveInstallerShortcut.sh
--rwxr-xr-x 1 hopx hopx 10455 11. Okt 00:38 OptionalSync.sh
--rwxr-xr-x 1 hopx hopx 16739 11. Okt 00:38 SystemUpdate.sh
+-rwxr-xr-x 1 hopx hopx  5089  2. Dez 21:29 MirrorSync.sh
+-rwxr-xr-x 1 hopx hopx 14898  2. Dez 09:11 OptionalSync.sh
+-rw-r--r-- 1 hopx hopx 22856 30. Nov 13:40 SystemUpdate.sh
 
 ./airootfs/usr/share:
 insgesamt 0
@@ -2134,7 +2140,7 @@ drwxr-xr-x 1 hopx hopx  44 25. Okt 23:45 pixmaps
 drwxr-xr-x 1 hopx hopx  12 17. Okt 16:22 plymouth
 drwxr-xr-x 1 hopx hopx  14 17. Okt 16:22 polkit-1
 drwxr-xr-x 1 hopx hopx  12 17. Okt 16:22 sddm
-drwxr-xr-x 1 hopx hopx  64 19. Okt 00:20 trafktux
+drwxr-xr-x 1 hopx hopx 100  2. Dez 09:12 trafktux
 
 ./airootfs/usr/share/icons:
 insgesamt 0
@@ -125060,18 +125066,19 @@ drwxr-xr-x 1 hopx hopx      16 17. Okt 16:22 ..
 -rw-r--r-- 1 hopx hopx  821861 11. Okt 00:38 Vignette.png
 
 ./airootfs/usr/share/trafktux:
-insgesamt 4
-drwxr-xr-x 1 hopx hopx   64 19. Okt 00:20 .
+insgesamt 8
+drwxr-xr-x 1 hopx hopx  100  2. Dez 09:12 .
 drwxr-xr-x 1 hopx hopx   80 25. Okt 23:44 ..
 drwxr-xr-x 1 hopx hopx   12 17. Okt 16:22 dgvoodoo2
+-rw-r--r-- 1 hopx hopx 2053  2. Dez 09:11 HyprpmPlugins.conf
 -rw-r--r-- 1 hopx hopx 1596 11. Okt 00:38 WineWrapperDefaults.reg
 
 ./airootfs/usr/share/trafktux/dgvoodoo2:
 insgesamt 0
-drwxr-xr-x 1 hopx hopx 12 17. Okt 16:22 .
-drwxr-xr-x 1 hopx hopx 64 19. Okt 00:20 ..
-drwxr-xr-x 1 hopx hopx 62 19. Okt 00:20 New
-drwxr-xr-x 1 hopx hopx 36 19. Okt 00:20 Old
+drwxr-xr-x 1 hopx hopx  12 17. Okt 16:22 .
+drwxr-xr-x 1 hopx hopx 100  2. Dez 09:12 ..
+drwxr-xr-x 1 hopx hopx  62 19. Okt 00:20 New
+drwxr-xr-x 1 hopx hopx  36 19. Okt 00:20 Old
 
 ./airootfs/usr/share/trafktux/dgvoodoo2/New:
 insgesamt 476
@@ -125091,7 +125098,7 @@ drwxr-xr-x 1 hopx hopx     12 17. Okt 16:22 ..
 ./efiboot:
 insgesamt 0
 drwxr-xr-x 1 hopx hopx  12 11. Okt 00:38 .
-drwxr-xr-x 1 hopx hopx 276 24. Nov 19:46 ..
+drwxr-xr-x 1 hopx hopx 276  5. Dez 21:07 ..
 drwxr-xr-x 1 hopx hopx  36 11. Okt 00:38 loader
 
 ./efiboot/loader:
@@ -125111,14 +125118,14 @@ drwxr-xr-x 1 hopx hopx  36 11. Okt 00:38 ..
 ./grub:
 insgesamt 8
 drwxr-xr-x 1 hopx hopx   40 11. Okt 00:38 .
-drwxr-xr-x 1 hopx hopx  276 24. Nov 19:46 ..
+drwxr-xr-x 1 hopx hopx  276  5. Dez 21:07 ..
 -rw-r--r-- 1 hopx hopx 1202 11. Okt 00:38 grub.cfg
 -rw-r--r-- 1 hopx hopx  269 11. Okt 00:38 loopback.cfg
 
 ./OLD:
 insgesamt 9580
 drwxr-xr-x 1 hopx hopx     174 25. Okt 22:30 .
-drwxr-xr-x 1 hopx hopx     276 24. Nov 19:46 ..
+drwxr-xr-x 1 hopx hopx     276  5. Dez 21:07 ..
 -rw-r--r-- 1 hopx hopx 9779495 17. Okt 17:35 Archiso.txt
 -rw-r--r-- 1 hopx hopx    4927 11. Okt 00:38 build-hyprland-plugins.sh
 -rwxr-xr-x 1 hopx hopx    2824 11. Okt 00:38 build-iso.sh
@@ -125128,7 +125135,7 @@ drwxr-xr-x 1 hopx hopx     276 24. Nov 19:46 ..
 ./syslinux:
 insgesamt 76
 drwxr-xr-x 1 hopx hopx   252 11. Okt 00:38 .
-drwxr-xr-x 1 hopx hopx   276 24. Nov 19:46 ..
+drwxr-xr-x 1 hopx hopx   276  5. Dez 21:07 ..
 -rw-r--r-- 1 hopx hopx   815 11. Okt 00:38 archiso_head.cfg
 -rw-r--r-- 1 hopx hopx    82 11. Okt 00:38 archiso_pxe.cfg
 -rw-r--r-- 1 hopx hopx  1220 11. Okt 00:38 archiso_pxe-linux.cfg

@@ -1,4 +1,5 @@
 #!/bin/sh
-# Wrapper: ueberspringt hyprlock, wenn in Settings > Controller > Login deaktiviert.
 [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/hypr/hyprlock_disabled" ] && exit 0
+Gen="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/HyprlockGen"
+[ -x "$Gen" ] && exec "$Gen" --launch "$@"
 exec /usr/bin/hyprlock "$@"

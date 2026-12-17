@@ -36,3 +36,12 @@ mach mir das.
 ## Weitere Punkte
 
 - battery remaining time not shown/displayed. should be above Watts.
+
+## Wallpaper-Tab und Bedienung (für später)
+
+Gehört im Prinzip alles zusammen.
+
+1. Option in den Widgets: Beim Start die Wallpaper NICHT neu zufällig würfeln, sondern die vom letzten Mal nehmen. Wäre auch bei einem Neustart von hyprpaper (z. B. durch `Wallpapers.sh --restack`) gut.
+2. Highlight in den Widgets verstärken, besonders bei Nicht-Text-Elementen. Z. B. beim Wallpaper sieht man gar nicht, was man ausgewählt hat.
+3. Tastatur- und Controller-Steuerung der Widgets verbessern.
+4. Wallpaper-Tab: MP3-Playlist (o. Ä.) im Hintergrund abspielbar machen; Videodateien als Wallpaper.

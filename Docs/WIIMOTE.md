@@ -32,4 +32,4 @@ Zeigermodi (fuer Spiele mit Mausfang):
 
 Mapping-Editor / Layouts: siehe README (Controller). Layout-Datei: `base.A = space`, `home.R1 = ctrl+shift+t`, `base.DU = scroll:up`, `stick.home = scroll`.
 
-Mapping- oder Combos-Tab offen = alle Pad-/Wiimote-Eingaben gesperrt und nur angezeigt (Socket-Befehl `padmon`, der Editor meldet sich alle 90 ms, sonst gilt nach 0,8 s wieder alles normal). `TrafkPad --ctl version` zeigt den Protokollstand (muss 7 sein).
+Mapping- oder Combos-Tab offen = alle Pad-/Wiimote-Eingaben gesperrt und nur angezeigt (Socket-Befehl `padmon`, der Editor meldet sich alle 90 ms, sonst gilt nach 0,8 s wieder alles normal). `TrafkPad --ctl version` zeigt den Protokollstand (muss 10 sein).

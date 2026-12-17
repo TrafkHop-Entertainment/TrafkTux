@@ -112,9 +112,7 @@ typedef struct {
     int jc_gyro;                              /* Gyro-Zeiger: 0 aus, 1 nur solange die Zielen-Taste gehalten wird, 2 immer */
     int jc_gyro_src;                          /* Dual: welcher Joy-Con zeigt: 0 rechts, 1 links (einzeln: jeder seinen eigenen) */
     int jc_gyro_btn;                          /* Zielen-Taste (logischer Eingang): kurz = normale Taste, gehalten = Zielen */
-    int jc_aim_ms;                            /* ab dieser Haltedauer gilt es als Zielen statt als Tippen; 0 = reine Zielen-Taste */
-    bool jc_roll_learn;                       /* Rollachse aus dem Rollen lernen */
-    float jc_roll_gate, jc_roll_angle;        /* Roll-Sperre: ab dieser Drehrate (Grad/s) um die Zeigeachse; 0 = aus / Achsabweichung (Grad), die noch als Rollen zaehlt */
+    int jc_aim_ms;                            /* ab dieser Haltedauer gilt es als Zielen statt als Tippen */
     int jc_layout;                            /* einzelner Joy-Con: 0 horizontal, 1 horizontal gedreht, 2 vertikal */
     float jc_gyro_sens;                       /* Pixel pro Grad */
     bool jc_gyro_flip_x, jc_gyro_flip_y;
@@ -163,11 +161,6 @@ typedef struct Pad {
     float im_wsum[3], im_wmin[3], im_wmax[3], im_amin[3], im_amax[3];   /* IMU: Messfenster fuer den Gyro-Ruhewert */
     int im_wn, im_cal;             /* IMU: Werte im Fenster / Anzahl uebernommener Ruhefenster */
     float im_vx, im_vy;            /* IMU: Zeigergeschwindigkeit in Pixel pro Sekunde */
-    float im_gate, im_gate_hold;   /* IMU: Roll-Sperre (1 = offen, 0 = zu) und Restzeit (s), die sie nach dem Rollen noch zu bleibt */
-    int im_pax;                    /* IMU: Haltung des Joy-Con (0 = X zeigt zum Bildschirm: flach gehalten, 1 = -Z zeigt zum Bildschirm: aufrecht gehalten) */
-    float im_ax[2][3];             /* IMU: Rollachse je Haltung (Einheitsvektor im Joy-Con-System, zum Bildschirm gerichtet); wird aus dem echten Handgelenk-Rollen gelernt */
-    float im_yax[3];               /* IMU: Achse fuer waagrechte Zeigerbewegung (Gieren), stetig nachgefuehrt; zeigt "oben" der Welt, wo das moeglich ist */
-    float im_env, im_rl;           /* IMU: Huellkurve der Rollrate (Grad/s) und geglaettete Drehrate quer dazu */
     int64_t im_live;               /* IMU: bis wann die Geschwindigkeit gilt */
     int jc_lay;                    /* Joy-Con: Layout, mit dem der Zustand aufgebaut wurde */
     int64_t jc_aim_t0, jc_t0[2];   /* Joy-Con: Zielen-Taste gedrueckt seit / Stick-Mitte: Beginn des Beobachtungsfensters */
@@ -411,7 +404,7 @@ static void cfg_defaults(void) {
     cfg.wii_combo_mask = (1u << I_START) | (1u << I_SELECT);      /* + und -  */
     cfg.wii_mode_mask = (1u << I_A) | (1u << I_B);                /* 1 und 2  */
     cfg.wii_mode_hold_ms = 600;
-    cfg.jc_dual = true; cfg.jc_gyro = 1; cfg.jc_gyro_src = 0; cfg.jc_gyro_btn = I_R2; cfg.jc_gyro_sens = 20.f; cfg.jc_aim_ms = 220; cfg.jc_roll_gate = 20.f; cfg.jc_roll_angle = 40.f; cfg.jc_roll_learn = true; cfg.jc_layout = 0;
+    cfg.jc_dual = true; cfg.jc_gyro = 1; cfg.jc_gyro_src = 0; cfg.jc_gyro_btn = I_R2; cfg.jc_gyro_sens = 20.f; cfg.jc_aim_ms = 220; cfg.jc_layout = 0;
     cfg.jc_combo_mask = (1u << I_L1) | (1u << I_R1);              /* SL + SR (einzelner Joy-Con) */
 }
 static bool parse_bool(const char *v, bool def) {
@@ -492,9 +485,6 @@ static void cfg_apply_kv(const char *k, const char *v) {
     else if (!strcmp(k, "jc_gyro_button")) { int i = input_by_name(v); if (i >= 0 && i <= I_R3) cfg.jc_gyro_btn = i; }
     else if (!strcmp(k, "jc_gyro_speed")) cfg.jc_gyro_sens = clampf((float)atof(v), 3.f, 100.f);
     else if (!strcmp(k, "jc_aim_ms")) cfg.jc_aim_ms = (int)clampf((float)atoi(v), 0.f, 800.f);
-    else if (!strcmp(k, "jc_roll_gate")) cfg.jc_roll_gate = clampf((float)atof(v), 0.f, 150.f);
-    else if (!strcmp(k, "jc_roll_learn")) cfg.jc_roll_learn = parse_bool(v, cfg.jc_roll_learn);
-    else if (!strcmp(k, "jc_roll_angle")) cfg.jc_roll_angle = clampf((float)atof(v), 5.f, 60.f);
     else if (!strcmp(k, "jc_layout")) cfg.jc_layout = !strcasecmp(v, "vertical") ? 2 : !strcasecmp(v, "horizontal_flip") ? 1 : 0;
     else if (!strcmp(k, "jc_gyro_flip_x")) cfg.jc_gyro_flip_x = parse_bool(v, cfg.jc_gyro_flip_x);
     else if (!strcmp(k, "jc_gyro_flip_y")) cfg.jc_gyro_flip_y = parse_bool(v, cfg.jc_gyro_flip_y);
@@ -1463,7 +1453,7 @@ static Pad *jc_button_node(const Pad *imu) {                 /* der Joy-Con (Tas
         if (pads[i] && pads[i]->jc == imu->jc_side && (!imu->uniq[0] || !pads[i]->uniq[0] || !strcmp(pads[i]->uniq, imu->uniq))) return pads[i];
     return NULL;
 }
-/* Diagnose-Aufzeichnung (TrafkPad --ctl "gyrolog on"): Rohdaten + Zwischenwerte als CSV, damit sich das Zeigerverhalten nachvollziehen laesst */
+/* Diagnose-Aufzeichnung (TrafkPad --ctl "gyrolog on"): Rohdaten + Zwischenwerte als CSV (60 s), damit sich das Zeigerverhalten nachvollziehen laesst. Ohne Einfluss auf den Zeiger. */
 static FILE *gyro_log; static int64_t gyro_log_until;
 #define GYRO_LOG_PATH "/tmp/TrafkPad-gyro.csv"
 static void gyro_log_stop(void) { if (gyro_log) { fclose(gyro_log); gyro_log = NULL; } }
@@ -1472,19 +1462,16 @@ static bool gyro_log_start(int secs) {
     gyro_log = fopen(GYRO_LOG_PATH, "w");
     if (!gyro_log) return false;
     gyro_log_until = clock_ms() + 1000 * (int64_t)secs;
-    fprintf(gyro_log, "t_ms,aim,rx,ry,rz,bx,by,bz,wx,wy,wz,ax,ay,az,upx,upy,upz,fx,fy,fz,pax,wp,rest,roll,gate,vx,vy,rollx,rolly,rollz,env,rl,yx,yy,yz\n");
+    fprintf(gyro_log, "t_ms,aim,dt,rx,ry,rz,bx,by,bz,wx,wy,wz,ax,ay,az,upx,upy,upz,fx,fy,fz,vx,vy\n");
     return true;
 }
-static void gyro_log_row(const Pad *im, const float *w, bool aim, float wp, float rest, float roll) {
+static void gyro_log_row(const Pad *im, const float *w, bool aim, float dt) {
     int64_t now = clock_ms();
     if (now > gyro_log_until) { gyro_log_stop(); return; }
-    fprintf(gyro_log, "%lld,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%.1f,%.1f,%.2f,%.2f,%.1f,%.1f,%.3f,%.3f,%.3f,%.1f,%.1f,%.3f,%.3f,%.3f\n",
-            (long long)now, aim, im->im_rate[0], im->im_rate[1], im->im_rate[2], im->im_bias[0], im->im_bias[1], im->im_bias[2], w[0], w[1], w[2],
-            im->im_acc[0], im->im_acc[1], im->im_acc[2], im->im_up[0], im->im_up[1], im->im_up[2], im->im_f[0], im->im_f[1], im->im_f[2],
-            im->im_pax, wp, rest, roll, im->im_gate, im->im_vx, im->im_vy, im->im_ax[im->im_pax][0], im->im_ax[im->im_pax][1], im->im_ax[im->im_pax][2], im->im_env, im->im_rl,
-            im->im_yax[0], im->im_yax[1], im->im_yax[2]);
+    fprintf(gyro_log, "%lld,%d,%.4f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.1f,%.1f\n",
+            (long long)now, aim, dt, im->im_rate[0], im->im_rate[1], im->im_rate[2], im->im_bias[0], im->im_bias[1], im->im_bias[2], w[0], w[1], w[2],
+            im->im_acc[0], im->im_acc[1], im->im_acc[2], im->im_up[0], im->im_up[1], im->im_up[2], im->im_f[0], im->im_f[1], im->im_f[2], im->im_vx, im->im_vy);
 }
-static const float AX_X_[3] = { 1.f, 0.f, 0.f }, AX_Z_[3] = { 0.f, 0.f, -1.f };
 static void jc_imu_sample(Pad *imu, float dt) {
     const float DEG = 0.017453293f;
     Pad *o = jc_button_node(imu);
@@ -1542,7 +1529,7 @@ static void jc_imu_sample(Pad *imu, float dt) {
     float *f = imu->im_f;
     if (!imu->im_f_ok) {
         for (int k = 0; k < 3; k++) f[k] = cand[k];
-        if (v3_unit(f) > 0.05f) { imu->im_f_ok = true; imu->im_pax = nx >= nz ? 0 : 1; imu->im_gate = 1.f; imu->im_gate_hold = 0.f; }
+        if (v3_unit(f) > 0.05f) imu->im_f_ok = true;
     } else {
         float c[3]; v3_cross(w, f, c);
         for (int k = 0; k < 3; k++) f[k] -= c[k] * DEG * dt;
@@ -1566,81 +1553,14 @@ static void jc_imu_sample(Pad *imu, float dt) {
     bool aim = o && g.active && !monitoring() && cfg.jc_gyro && dt > 0.f && imu->im_f_ok;
     if (aim && o->jcpair && (o->jc == 2) != (cfg.jc_gyro_src == 0)) aim = false;     /* Dual: nur der gewaehlte Joy-Con zeigt */
     if (aim && cfg.jc_gyro == 1 && (!t->down[cfg.jc_gyro_btn] || t->ignore[cfg.jc_gyro_btn])) aim = false;   /* Hold: Zielen-Taste gehalten */
-    /* Haltung: X flach gehalten (wie eine Fernbedienung) oder -Z aufrecht gehalten (Rueckseite zum Bildschirm), je nachdem, welche Achse besser zu f
-     * passt (mit Traegheit, nur im Ruhigen wechseln). Dazu je Haltung eine Rollachse: die Achse, um die das Handgelenk wirklich dreht. Sie liegt meist
-     * NICHT genau auf der Joy-Con-Achse (der Unterarm sitzt schraeg zum Controller) und wird deshalb aus dem Rollen gelernt. */
-    if (imu->im_ax[0][0] == 0.f && imu->im_ax[0][1] == 0.f && imu->im_ax[0][2] == 0.f) { imu->im_ax[0][0] = 1.f; imu->im_ax[1][2] = -1.f; }
-    if (imu->im_f_ok) {
-        float dxf = fabsf(f[0]), dzf = fabsf(f[2]);
-        if (wm < 30.f && (imu->im_pax == 0 ? dzf > dxf * 1.25f : dxf > dzf * 1.25f)) { imu->im_pax = !imu->im_pax; imu->im_yax[0] = imu->im_yax[1] = imu->im_yax[2] = 0; }
-    }
-    float *ra = imu->im_ax[imu->im_pax];                                   /* Rollachse (zeigt zum Bildschirm) */
-    float g_wp = 0, g_rest = 0, g_r = 0;
-    if (imu->im_f_ok) {
-        float wp = v3_dot(w, ra), wr[3] = { w[0] - wp * ra[0], w[1] - wp * ra[1], w[2] - wp * ra[2] };
-        float rest = sqrtf(v3_dot(wr, wr)), a = fabsf(wp);
-        /* Waagerechte Bezugsachse (Gieren): "oben" der Welt, soweit es quer zur Rollachse liegt. Zeigt der Joy-Con fast senkrecht, wird es unscharf:
-         * dann bleibt die Achse im Joy-Con-System stehen (lokales Gieren) und springt nie um, auch nicht beim Kippen ueber 90 Grad. */
-        float u1[3], da = v3_dot(up, ra); for (int k = 0; k < 3; k++) u1[k] = up[k] - da * ra[k];
-        float nu = sqrtf(v3_dot(u1, u1)), hold[3], gw = 0.f;
-        float *ya = imu->im_yax, dy = v3_dot(ya, ra);
-        for (int k = 0; k < 3; k++) hold[k] = ya[k] - dy * ra[k];
-        if (v3_unit(hold) < 0.3f) {                                        /* noch keine Achse: "oben" der Welt, sonst die Joy-Con-Achse quer zur Rollachse (Z flach, X aufrecht) */
-            if (nu > 0.3f) for (int k = 0; k < 3; k++) hold[k] = u1[k] / nu;
-            else {
-                static const float ZP[3] = { 0.f, 0.f, 1.f }, XP[3] = { 1.f, 0.f, 0.f };
-                const float *ref = imu->im_pax ? XP : ZP; float dr = v3_dot(ref, ra);
-                for (int k = 0; k < 3; k++) hold[k] = ref[k] - dr * ra[k];
-                v3_unit(hold);
-            }
-        }
-        float y[3] = { hold[0], hold[1], hold[2] };
-        if (nu > 0.3f) {
-            float cand[3] = { u1[0] / nu, u1[1] / nu, u1[2] / nu };
-            if (v3_dot(cand, hold) < 0.f) { cand[0] = -cand[0]; cand[1] = -cand[1]; cand[2] = -cand[2]; }
-            gw = clampf((nu - 0.3f) / 0.3f, 0.f, 1.f);
-            for (int k = 0; k < 3; k++) y[k] = gw * cand[k] + (1.f - gw) * hold[k];
-            v3_unit(y);
-        }
-        for (int k = 0; k < 3; k++) ya[k] = y[k];
-        float gain = gw / fmaxf(nu, 0.7f) + (1.f - gw);                    /* Drehrate des Strahls um die Senkrechte (Azimut) statt Drehrate um die Senkrechte */
-        /* Rollen lernen: schnelle Drehung um eine Achse nahe der Rollachse (und kaum etwas anderes) zieht die Rollachse langsam dorthin */
-        if (cfg.jc_roll_learn && cfg.jc_roll_gate > 0.f && a > 60.f && rest < a * tanf(cfg.jc_roll_angle * DEG) && nu > 0.5f && gw > 0.f) {
-            float sg = wp >= 0.f ? 1.f : -1.f, eta = fminf(0.004f * dt / 0.005f, 0.05f);
-            const float *def = imu->im_pax ? AX_Z_ : AX_X_;
-            float n[3];
-            for (int k = 0; k < 3; k++) n[k] = ra[k] + (sg * w[k] / sqrtf(a * a + rest * rest) - ra[k]) * eta;
-            v3_unit(n);
-            if (v3_dot(n, def) > cosf(50.f * DEG)) for (int k = 0; k < 3; k++) ra[k] = n[k];     /* nie weiter als 50 Grad von der Joy-Con-Achse weg */
-        }
-        if (aim) {
-            float yaw = v3_dot(w, y) * gain, pb[3];
-            v3_cross(y, ra, pb);                                           /* waagrechte Querachse: Nicken = Drehung darum (Spitze runter = positiv) */
-            float pitch = v3_dot(w, pb);
-            if (cfg.jc_roll_gate > 0.f) {
-                /* Roll-Sperre: Drehung um die Rollachse (Handgelenk drehen) bewegt den Zeiger nicht: sie steckt weder in yaw noch in pitch (beide Achsen liegen
-                 * quer dazu). Bleibt beim Rollen trotzdem Restdrehung um andere Achsen uebrig (das Handgelenk ist nie ganz sauber), wird die Zeigerbewegung
-                 * zusaetzlich weich gesperrt, solange schnell gerollt wird: Huellkurve der Rollrate, damit die Sperre beim Richtungswechsel nicht aufgeht. */
-                float G = cfg.jc_roll_gate;
-                imu->im_env = fmaxf(a, imu->im_env * expf(-dt / 0.12f));
-                imu->im_rl += (rest - imu->im_rl) * (1.f - expf(-dt / 0.06f));
-                float r = 0.f;
-                if (imu->im_env > G) {
-                    float r0 = tanf(cfg.jc_roll_angle * DEG), r1 = r0 * 1.6f, rho = imu->im_rl / imu->im_env;
-                    r = clampf((imu->im_env - G) / (0.5f * G), 0.f, 1.f) * clampf((r1 - rho) / (r1 - r0), 0.f, 1.f) * clampf((nu - 0.4f) / 0.2f, 0.f, 1.f);
-                }
-                if (1.f - r < imu->im_gate) imu->im_gate = 1.f - r;           /* zu: sofort */
-                else if (imu->im_gate_hold <= 0.f) imu->im_gate += (1.f - r - imu->im_gate) * (1.f - expf(-dt / 0.05f));   /* auf: weich */
-                if (r > 0.3f) imu->im_gate_hold = 0.05f;
-                else if (imu->im_gate_hold > 0.f) imu->im_gate_hold -= dt;
-                g_r = r;
-            } else imu->im_gate = 1.f;
-            g_wp = wp; g_rest = rest;
-            if (fabsf(yaw) < 0.4f) yaw = 0;
-            if (fabsf(pitch) < 0.4f) pitch = 0;
-            vx = (cfg.jc_gyro_flip_x ? 1.f : -1.f) * yaw * cfg.jc_gyro_sens * imu->im_gate;           /* Pixel pro Sekunde */
-            vy = (cfg.jc_gyro_flip_y ? -1.f : 1.f) * pitch * cfg.jc_gyro_sens * imu->im_gate;
-        } else { imu->im_gate = 1.f; imu->im_gate_hold = 0.f; imu->im_env = imu->im_rl = 0.f; }
+    if (aim) {
+        float pa[3]; v3_cross(up, f, pa);                                  /* waagrechte Querachse: Nicken = Drehung darum (Spitze runter = positiv) */
+        float yaw = v3_dot(w, up);                                         /* Drehung um die Senkrechte (links herum positiv) */
+        float pitch = v3_dot(w, pa);
+        if (fabsf(yaw) < 0.4f) yaw = 0;
+        if (fabsf(pitch) < 0.4f) pitch = 0;
+        vx = (cfg.jc_gyro_flip_x ? 1.f : -1.f) * yaw * cfg.jc_gyro_sens;           /* Pixel pro Sekunde */
+        vy = (cfg.jc_gyro_flip_y ? -1.f : 1.f) * pitch * cfg.jc_gyro_sens;
     }
     /* leicht glaetten (die 3 Messwerte eines Berichts kommen auf einmal), danach gibt der Tick gleichmaessig aus */
     imu->im_vx += (vx - imu->im_vx) * 0.6f;
@@ -1650,7 +1570,7 @@ static void jc_imu_sample(Pad *imu, float dt) {
     if (aim && t) t->jc_aim_move += hypotf(imu->im_vx, imu->im_vy) * dt;
     imu->im_live = clock_ms() + 60;                              /* ohne neue Daten stoppt der Zeiger nach 60 ms */
     if (imu->im_vx != 0 || imu->im_vy != 0) jc_live_until = imu->im_live;
-    if (gyro_log) gyro_log_row(imu, w, aim, g_wp, g_rest, g_r);
+    if (gyro_log) gyro_log_row(imu, w, aim, dt);
 }
 
 /* ─────────────────────────────── Wiimote ───────────────────────────────
@@ -3482,8 +3402,8 @@ int main(void) {
         CHECK(im->im_vy > 540.f && im->im_vy < 610.f && fabsf(im->im_vx) < 15.f, "Gyro: Spitze runter = Zeiger runter (%.1f / %.1f)", im->im_vy, im->im_vx);
         /* Rollen herausgerechnet: 60 Grad seitlich gekippt, dann dieselbe Welt-Nickbewegung */
         { float rb[3] = {60.f, 0, 0}; sim_feed_body(im, &R, rb, 200); }             /* 60 Grad um die Joy-Con-Laengsachse */
-        { float pw[3] = {0, 30.f, 0}; sim_feed_world(im, &R, pw, 60); }
-        CHECK(im->im_vy > 540.f && im->im_vy < 610.f && fabsf(im->im_vx) < 30.f, "Gyro: Rollen wird herausgerechnet (%.1f / %.1f)", im->im_vy, im->im_vx);
+        { float pw[3] = {0, 30.f, 0}; sim_feed_world(im, &R, pw, 40); }
+        CHECK(im->im_vy > 540.f && im->im_vy < 610.f && fabsf(im->im_vx) < 15.f, "Gyro: Rollen wird herausgerechnet (%.1f / %.1f)", im->im_vy, im->im_vx);
         /* Zustand bleibt ueber Loslassen/Wiederdruecken erhalten: loslassen, dabei weiter kippen/drehen, sofort wieder zielen = sofort richtig */
         jc_event(jr, EV_KEY, BTN_TR2, 0); adv(30);
         { float rb[3] = {-50.f, 0, 0}; sim_feed_body(im, &R, rb, 150); }
@@ -3518,84 +3438,6 @@ int main(void) {
         jc_event(jr, EV_KEY, BTN_TR2, 0);
         { float z[3] = {0, 0, 0}; sim_feed_world(im, &R, z, 40); }
         CHECK(im->im_vx == 0.f, "Zielen-Taste los: Zeiger steht (%.2f)", im->im_vx);
-        /* Roll-Sperre: Controller um die Zeigeachse drehen (gerade oder schraeg) bewegt den Zeiger nicht */
-        {
-            Mat RR = mat_id(); float z[3] = {0, 0, 0}; float mx = 0; int k;
-            jc_event(jr, EV_KEY, BTN_TR2, 1); adv(250);
-#define TILT(deg) do { RR = mat_id(); im->im_ok = false; im->im_f_ok = false; im->im_vx = im->im_vy = 0; sim_feed_world(im, &RR, z, 40); \
-                       float pu_[3] = {0, -(deg), 0}; sim_feed_body(im, &RR, pu_, 200); sim_feed_world(im, &RR, z, 60); } while (0)
-            TILT(20.f);                                                                   /* Spitze 20 Grad nach oben (dabei wandert der Zeiger, egal) */
-            { float rb[3] = {90.f, 0, 0};                                                /* gerade rollen, 90 Grad/s, 2 s, Spitze nach oben geneigt */
-              for (k = 0; k < 400; k++) { sim_feed_body(im, &RR, rb, 1); mx = fmaxf(mx, hypotf(im->im_vx, im->im_vy)); } }
-            CHECK(mx < 8.f, "Roll-Sperre: gerades Rollen (Spitze 20 Grad hoch) bewegt den Zeiger nicht (max %.1f px/s)", mx);
-            TILT(20.f);
-            { float rb[3] = {90.f * 0.9063f, 90.f * 0.4226f, 0}; mx = 0;                  /* schraeg: Achse 25 Grad neben der Zeigeachse, 2 s = 180 Grad */
-              for (k = 0; k < 400; k++) { sim_feed_body(im, &RR, rb, 1); mx = fmaxf(mx, hypotf(im->im_vx, im->im_vy)); } }
-            CHECK(mx < 30.f, "Roll-Sperre: schraeges Rollen (25 Grad neben der Achse) bewegt den Zeiger nicht (max %.1f px/s)", mx);
-            { float *la = im->im_ax[0]; float dd = la[0] * 0.9063f + la[1] * 0.4226f;
-              CHECK(dd > 0.985f, "Rollachse wird aus dem schraegen Rollen gelernt (cos %.3f, Achse %.2f %.2f %.2f)", dd, la[0], la[1], la[2]); }
-            TILT(0.f);
-            { /* weich anlaufendes schraeges Rollen: der Zeiger darf insgesamt nur ein paar Pixel wandern */
-              float sx = 0, sy = 0;
-              for (k = 0; k < 120; k++) { float r = 90.f * fminf(1.f, (float)k / 40.f), rb[3] = { r * 0.9063f, r * 0.4226f, 0 }; sim_feed_body(im, &RR, rb, 1); sx += im->im_vx * 0.005f; sy += im->im_vy * 0.005f; }
-              CHECK(hypotf(sx, sy) < 25.f, "Roll-Sperre: sanft anlaufendes schraeges Rollen: Zeiger wandert nur %.1f px", hypotf(sx, sy)); }
-            { float rb[3] = {-90.f, 0, 0}; for (k = 0; k < 80; k++) sim_feed_body(im, &RR, rb, 1); }     /* und wieder zurueck rollen */
-            sim_feed_world(im, &RR, z, 100);                                              /* ausrollen / ruhen */
-            { float yw[3] = {0, 0, -30.f}; sim_feed_world(im, &RR, yw, 120);               /* danach geht echtes Zielen wieder voll */
-              CHECK(im->im_vx > 540.f && im->im_vx < 610.f, "nach dem Rollen zielt der Zeiger wieder normal (%.1f)", im->im_vx); }
-            /* echtes Gieren bei 20 Grad Neigung bleibt exakt gleich schnell (Normierung) */
-            TILT(20.f);
-            { float yw[3] = {0, 0, -30.f}; sim_feed_world(im, &RR, yw, 60);
-              CHECK(im->im_vx > 570.f && im->im_vx < 630.f && fabsf(im->im_vy) < 15.f, "Gieren bei geneigtem Joy-Con unveraendert (%.1f / %.1f)", im->im_vx, im->im_vy); }
-            /* Gieren mit leichtem Mitrollen (15 Grad/s Rollen, 30 Grad/s Gieren): kein Sperren */
-            TILT(20.f);
-            { float yw[3] = {0, 0, -30.f}; int bad = 0;
-              for (k = 0; k < 100; k++) { float wbody[3], rb[3] = {15.f, 0, 0}; for (int q = 0; q < 3; q++) { wbody[q] = rb[q]; for (int r2 = 0; r2 < 3; r2++) wbody[q] += RR.m[r2][q] * yw[r2]; } sim_feed_body(im, &RR, wbody, 1); if (k > 20 && im->im_vx < 480.f) bad++; }
-              CHECK(!bad, "Zielen mit leichtem Mitrollen wird nicht gesperrt (%d Abweichungen, vx %.1f)", bad, im->im_vx); }
-            /* Lernen aus: die Rollachse bleibt wie sie ist */
-            { float keep[3] = { im->im_ax[0][0], im->im_ax[0][1], im->im_ax[0][2] }; cfg_apply_kv("jc_roll_learn", "false"); TILT(20.f);
-              float rb[3] = {90.f * 0.9063f, 90.f * 0.4226f, 0};
-              for (k = 0; k < 200; k++) sim_feed_body(im, &RR, rb, 1);
-              CHECK(fabsf(im->im_ax[0][0] - keep[0]) < 1e-4f && fabsf(im->im_ax[0][1] - keep[1]) < 1e-4f, "jc_roll_learn = false: Rollachse bleibt");
-              cfg_apply_kv("jc_roll_learn", "true"); }
-            /* Zufallsdrehungen (Fuzz): nie NaN, nie absurd schnell, in allen Lagen (auch steil nach oben, kopfueber) */
-            { unsigned sd = 12345u; Mat RF = mat_id(); int bad = 0; float rb[3] = {0, 0, 0}; im->im_ok = false; im->im_f_ok = false; sim_feed_world(im, &RF, z, 40);
-              for (k = 0; k < 60000; k++) {
-                  if (k % 40 == 0) for (int q = 0; q < 3; q++) { sd = sd * 1103515245u + 12345u; rb[q] = ((int)((sd >> 16) & 0x7fff) - 16384) / 16384.f * (((k / 6000) % 2) ? 800.f : 150.f); }
-                  sim_feed_body(im, &RF, rb, 1);
-                  if (!isfinite(im->im_vx) || !isfinite(im->im_vy) || fabsf(im->im_vx) > 60000.f || fabsf(im->im_vy) > 60000.f || !isfinite(im->im_ax[0][0]) || !isfinite(im->im_ax[1][0]) || !isfinite(im->im_yax[0])) bad++;
-              }
-              CHECK(!bad, "Zufallsdrehungen: Zeigerwerte immer endlich und begrenzt (%d Fehler)", bad); }
-            /* aufrecht gehalten (Rueckseite zum Bildschirm, Zeigeachse -Z): Rollen um diese Achse bewegt den Zeiger ebenfalls nicht */
-            { Mat R9 = mat_id(); R9.m[0][0] = 0; R9.m[0][1] = 0; R9.m[0][2] = -1; R9.m[1][0] = 0; R9.m[1][1] = 1; R9.m[1][2] = 0; R9.m[2][0] = 1; R9.m[2][1] = 0; R9.m[2][2] = 0;
-              im->im_ok = false; im->im_f_ok = false; im->im_vx = im->im_vy = 0; sim_feed_world(im, &R9, z, 40);
-              float pu[3] = {-20.f, 0, 0}; sim_feed_body(im, &R9, pu, 200);                  /* ein wenig kippen */
-              sim_feed_world(im, &R9, z, 60);
-              float rb[3] = {0, 0, -90.f}, rs[3] = {0, 0, 0}; float m9 = 0;
-              for (k = 0; k < 300; k++) { sim_feed_body(im, &R9, rb, 1); m9 = fmaxf(m9, hypotf(im->im_vx, im->im_vy)); }
-              CHECK(m9 < 8.f, "Roll-Sperre aufrecht: Rollen um die Zeigeachse bewegt den Zeiger nicht (max %.1f px/s) pax=%d", m9, im->im_pax);
-              (void)rs; }
-            /* steil nach oben gehalten (60 Grad): echtes Gieren (Drehung um die Senkrechte) wird NICHT als Rollen gesperrt */
-            { Mat R6 = mat_id(); im->im_ok = false; im->im_f_ok = false; float zz[3] = {0, 0, 0}; sim_feed_world(im, &R6, zz, 40);
-              float pu[3] = {0, -60.f, 0}; sim_feed_body(im, &R6, pu, 200); sim_feed_world(im, &R6, zz, 60);
-              float yw[3] = {0, 0, -30.f}; sim_feed_world(im, &R6, yw, 60);
-              CHECK(im->im_vx > 540.f && im->im_vx < 650.f, "Gieren bei 60 Grad Neigung wird nicht gesperrt (%.1f)", im->im_vx); }
-            /* Roll-Sperre aus (0): altes Verhalten, Rollen bei geneigtem Joy-Con bewegt den Zeiger */
-            { Mat R7 = mat_id(); cfg_apply_kv("jc_roll_gate", "0"); CHECK(cfg.jc_roll_gate == 0.f, "Roll-Sperre abschaltbar");
-              im->im_ok = false; im->im_f_ok = false; float zz[3] = {0, 0, 0}; sim_feed_world(im, &R7, zz, 40);
-              float pu[3] = {0, -20.f, 0}; sim_feed_body(im, &R7, pu, 200); sim_feed_world(im, &R7, zz, 60);
-              float rb[3] = {90.f, 0, 0}; float mm = 0; for (k = 0; k < 200; k++) { sim_feed_body(im, &R7, rb, 1); mm = fmaxf(mm, hypotf(im->im_vx, im->im_vy)); }
-              CHECK(mm > 100.f, "ohne Roll-Sperre bewegt Rollen den Zeiger (max %.1f px/s)", mm);
-              cfg_apply_kv("jc_roll_gate", "20"); CHECK(cfg.jc_roll_gate == 20.f, "Roll-Sperre Schwelle 20");
-              cfg_apply_kv("jc_roll_angle", "99"); CHECK(cfg.jc_roll_angle == 60.f, "Roll-Winkel begrenzt");
-              cfg_apply_kv("jc_roll_angle", "30"); }
-            /* Aufzeichnung (Diagnose) */
-            { CHECK(gyro_log_start(5), "Gyro-Aufzeichnung startet"); float zz[3] = {0, 0, 0}; Mat R8 = mat_id(); sim_feed_world(im, &R8, zz, 10); gyro_log_stop();
-              FILE *fl = fopen(GYRO_LOG_PATH, "r"); int lines = 0; char ln[400]; if (fl) { while (fgets(ln, sizeof ln, fl)) lines++; fclose(fl); }
-              CHECK(lines >= 10, "Gyro-Aufzeichnung schreibt Zeilen (%d)", lines); }
-            jc_event(jr, EV_KEY, BTN_TR2, 0); adv(30);
-            { float zz[3] = {0, 0, 0}; sim_feed_world(im, &RR, zz, 20); }
-        }
         /* Haltezeit 0: reine Zielen-Taste - die Taste loest NIE ihre normale Aktion aus, nur der Gyro-Zeiger geht */
         cfg_apply_kv("jc_aim_ms", "0"); CHECK(cfg.jc_aim_ms == 0, "Haltezeit 0 einstellbar");
         { Mat R4 = mat_id(); im->im_ok = false; im->im_f_ok = false; float z[3] = {0, 0, 0}; sim_feed_world(im, &R4, z, 20);
@@ -3606,6 +3448,10 @@ int main(void) {
           sim_feed_world(im, &R4, z, 20); CHECK(im->im_vx == 0.f, "Haltezeit 0: Taste los = Zeiger steht (%.1f)", im->im_vx);
           clear(); jc_event(jr, EV_KEY, BTN_TR2, 1); adv(30); jc_event(jr, EV_KEY, BTN_TR2, 0); adv(30);
           CHECK(!has("B273"), "Haltezeit 0: auch ein kurzer Tipp klickt nicht '%s'", rec); }
+        /* Aufzeichnung (Diagnose) */
+        { CHECK(gyro_log_start(5), "Gyro-Aufzeichnung startet"); float zz[3] = {0, 0, 0}; Mat R8 = mat_id(); sim_feed_world(im, &R8, zz, 10); gyro_log_stop();
+          FILE *fl = fopen(GYRO_LOG_PATH, "r"); int lines = 0; char ln[400]; if (fl) { while (fgets(ln, sizeof ln, fl)) lines++; fclose(fl); }
+          CHECK(lines >= 10, "Gyro-Aufzeichnung schreibt Zeilen (%d)", lines); }
         cfg.jc_aim_ms = 220;
         { float z[3] = {0, 0, 0}; sim_feed_world(im, &R, z, 40); }
         /* Offset-Lernen: konstanter Gyro-Offset verschwindet, auch direkt nach dem Verbinden */
