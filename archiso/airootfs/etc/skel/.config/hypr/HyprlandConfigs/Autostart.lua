@@ -227,6 +227,8 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("sudo systemctl restart trafktux-grub-theme-sync.service")
     -- Kein Daemon-Autostart mehr nötig: launcher_cmd/powermenu_cmd starten
     -- Rofi im Script-Mode jetzt bei jedem Aufruf direkt selbst.
+    hl.exec_cmd("env LD_PRELOAD=$HOME/.local/lib/HideImport.so thunar --daemon")
+    -- starts a program that can hide certain files in thunar. here only godot .import files.
 end)
 
 -- Systemsounds: Compositor-Ebene (Fenster öffnen/schließen, Workspace-
