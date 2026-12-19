@@ -1,0 +1,1 @@
+convert GrubLayer1.png -strip -depth 8 -define png:color-type=6 -define png:exclude-chunk=all GrubLayer1_fixed.png
