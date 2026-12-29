@@ -929,18 +929,18 @@ hl.on("window.open", function(win)
 
     -- Selektor-Format "address:0x..." wie im LayoutSwitcher-Skript.
     -- action="set" statt "toggle": wir wollen zwingend floaten.
-    local forced_float = false
+    local ForcedFloat = false
     if is_floating_mode_active() and not win.floating and not is_size_clamp_excluded(win) then
         hl.dispatch(hl.dsp.window.float({
             action = "set",
             window = "address:" .. win.address,
         }))
-        forced_float = true
+        ForcedFloat = true
     end
 
     -- Dialoge/Popups, die schon von selbst floaten (win.floating war beim Öffnen
     -- bereits true), NICHT klemmen: sie behalten die Größe, die die App wollte.
-    if not forced_float then
+    if not ForcedFloat then
         return
     end
 

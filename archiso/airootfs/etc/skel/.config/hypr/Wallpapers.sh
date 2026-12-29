@@ -45,7 +45,7 @@
 # Icon-Layer/die Transparenz, nicht mehr fürs Bild selbst):
 #   ~/.config/hypr/Wallpapers.sh --debug-monitors
 #
-# Stapelreihenfolge hyprpaper <-> xfdesktop (siehe wait_for_xfdesktop_layers()):
+# Stapelreihenfolge hyprpaper <-> xfdesktop (siehe WaitForXfdesktopLayers()):
 #   ~/.config/hypr/Wallpapers.sh --restack
 # Liegt hyprpaper UNTER xfdesktops "desktop"-Layer, startet --restack hyprpaper
 # neu (gleiche Wallpaper wie vorher), damit es wieder oben liegt.
@@ -343,32 +343,32 @@ fi
 # ─────────────────────────────────────────────────────────────────
 
 # Hat jeder Monitor schon seinen "desktop"-Layer (xfdesktop-Backdrop)?
-xfdesktop_layers_ready() {
-    local n_mon n_desk
-    n_mon=$(hyprctl monitors -j 2>/dev/null | jq 'length' 2>/dev/null) || return 1
-    n_desk=$(hyprctl layers 2>/dev/null | grep -c 'namespace: desktop,')
-    [ -n "$n_mon" ] && [ "$n_mon" -gt 0 ] && [ "$n_desk" -ge "$n_mon" ]
+XfdesktopLayersReady() {
+    local MonitorCount DesktopCount
+    MonitorCount=$(hyprctl monitors -j 2>/dev/null | jq 'length' 2>/dev/null) || return 1
+    DesktopCount=$(hyprctl layers 2>/dev/null | grep -c 'namespace: desktop,')
+    [ -n "$MonitorCount" ] && [ "$MonitorCount" -gt 0 ] && [ "$DesktopCount" -ge "$MonitorCount" ]
 }
 
 # Wartet (max. 10s), bis xfdesktop auf allen Monitoren seinen Layer hat.
 # Gibt 1 zurueck bei Timeout - Aufrufer machen trotzdem weiter (xfdesktop
 # kann auch bewusst aus sein).
-wait_for_xfdesktop_layers() {
+WaitForXfdesktopLayers() {
     local t0=$SECONDS
     while [ $((SECONDS - t0)) -lt 10 ]; do
-        if xfdesktop_layers_ready; then
-            wb_log "wait_for_xfdesktop_layers: bereit nach $((SECONDS - t0))s"
+        if XfdesktopLayersReady; then
+            wb_log "WaitForXfdesktopLayers: bereit nach $((SECONDS - t0))s"
             return 0
         fi
         sleep 0.2
     done
-    wb_log "wait_for_xfdesktop_layers: Timeout nach 10s (xfdesktop läuft: $(pgrep -x xfdesktop >/dev/null 2>&1 && echo ja || echo nein)) - mache trotzdem weiter"
+    wb_log "WaitForXfdesktopLayers: Timeout nach 10s (xfdesktop läuft: $(pgrep -x xfdesktop >/dev/null 2>&1 && echo ja || echo nein)) - mache trotzdem weiter"
     return 1
 }
 
 # Gibt die Monitore aus, auf denen der hyprpaper-Layer VOR (= unter) dem
 # xfdesktop-"desktop"-Layer steht. Quelle: Textausgabe von `hyprctl layers`.
-layers_needing_restack() {
+LayersNeedingRestack() {
     hyprctl layers 2>/dev/null | awk '
         /^Monitor / { mon=$2; sub(/:$/, "", mon); lvl=-1; idx=0; hp[mon]=0; dk[mon]=0; next }
         /Layer level [0-9]+ \(/ { match($0, /level [0-9]+/); lvl=substr($0, RSTART+6, RLENGTH-6)+0; next }
@@ -432,7 +432,7 @@ ensure_hyprpaper_running() {
     # hier explizit `9>&-`, damit der Daemon den fd NICHT erbt.
     # ─────────────────────────────────────────────────────────────
     # hyprpaper erst NACH xfdesktops "desktop"-Layer starten (siehe oben), damit es oben liegt.
-    wait_for_xfdesktop_layers || true
+    WaitForXfdesktopLayers || true
     (setsid hyprpaper </dev/null >/dev/null 2>&1 9>&- &)
     # ─────────────────────────────────────────────────────────────
     # FIX (Boot-Timing, das eigentliche "kein Wallpaper beim Start"-
@@ -552,16 +552,16 @@ hyprpaper_unload_unused() {
 # ─────────────────────────────────────────────────────────────────
 if [ "${1:-}" = "--restack" ]; then
     wb_log "--restack: start"
-    wait_for_xfdesktop_layers || true
-    mapfile -t _need < <(layers_needing_restack)
-    if [ "${#_need[@]}" -eq 0 ] && [ "${2:-}" != "--force" ]; then
+    WaitForXfdesktopLayers || true
+    mapfile -t Need < <(LayersNeedingRestack)
+    if [ "${#Need[@]}" -eq 0 ] && [ "${2:-}" != "--force" ]; then
         wb_log "--restack: Reihenfolge in Ordnung (oder hyprpaper/xfdesktop-Layer fehlen), nichts zu tun"
         exit 0
     fi
-    wb_log "--restack: hyprpaper liegt unter xfdesktop auf: ${_need[*]:-(--force)} - starte hyprpaper neu"
+    wb_log "--restack: hyprpaper liegt unter xfdesktop auf: ${Need[*]:-(--force)} - starte hyprpaper neu"
 
     # Aktuelle Zuordnung merken ("MONITOR: /pfad/bild")
-    mapfile -t _assign < <(hyprctl hyprpaper listactive 2>/dev/null)
+    mapfile -t Assign < <(hyprctl hyprpaper listactive 2>/dev/null)
 
     pkill -x hyprpaper 2>/dev/null
     for _i in $(seq 1 30); do
@@ -571,7 +571,7 @@ if [ "${1:-}" = "--restack" ]; then
 
     ensure_hyprpaper_running || { wb_log "--restack: ENDE exit 1 (hyprpaper startet nicht)"; exit 1; }
 
-    for line in "${_assign[@]}"; do
+    for line in "${Assign[@]}"; do
         [ -z "$line" ] && continue
         MON="${line%%: *}"
         IMAGE="${line#*: }"

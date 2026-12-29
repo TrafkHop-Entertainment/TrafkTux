@@ -30,7 +30,18 @@
 #   x/y-Position ohnehin automatisch, da diese am Fenster selbst haengt und
 #   durch einen Workspace-Wechsel in Hyprland nicht veraendert wird.
 #
-# Abhaengigkeiten: hyprctl, jq, hyprland-minimizer (muss im PATH liegen,
+# Zusaetzlich (Dez 2026):
+#   - Es laeuft immer nur EIN Toggle gleichzeitig (flock). Ein weiterer Druck
+#     waehrend des Versteckens/Zurueckholens wartet und schaltet danach um. Vorher
+#     startete er do_restore mitten im laufenden Verstecken (die State-Datei wird
+#     VOR dem Verstecken geschrieben).
+#   - Zurueckgeholt wird sortiert nach Workspace, x, y (links nach rechts), nicht
+#     in der Reihenfolge von "hyprctl clients".
+#   - Der hyprland-minimizer-Prozess jedes Fensters wird beim Zurueckholen beendet
+#     (PIDs in hideall_pids), statt darauf zu warten, dass er die Rueckkehr selbst
+#     bemerkt. So bleiben keine Tray-Icons haengen.
+#
+# Abhaengigkeiten: hyprctl, jq, flock, hyprland-minimizer (muss im PATH liegen,
 # so wie es schon fuer SUPER+ALT+Tab bei dir konfiguriert ist),
 # notify-send (optional, nur fuer Hinweise).
 
@@ -38,10 +49,26 @@ set -uo pipefail
 
 STATE_DIR="$HOME/.cache/hypr"
 STATE_FILE="$STATE_DIR/hideall_state.json"
+PidFile="$STATE_DIR/hideall_pids"
+LockFile="${XDG_RUNTIME_DIR:-/tmp}/TrafkTuxHideAll.lock"
 
 mkdir -p "$STATE_DIR"
 
 mode="${1:-toggle}"
+
+# Nur ein Toggle gleichzeitig. "status" (Abfrage der Leiste) braucht keinen Lock.
+if [ "$mode" != "status" ]; then
+    exec 9>"$LockFile"
+    flock -w 60 9 || exit 0
+fi
+
+# Linux kuerzt Prozessnamen auf 15 Zeichen: "hyprland-minimizer" heisst im System
+# "hyprland-minimi". pgrep -x mit dem vollen Namen findet nie etwas.
+MinimizerComm="hyprland-minimi"
+
+MinimizerPids() {
+    pgrep -x "$MinimizerComm" 2>/dev/null | sort
+}
 
 is_hidden() {
     [ -s "$STATE_FILE" ]
@@ -97,6 +124,18 @@ wait_for_workspace() {
     return 1
 }
 
+# Wartet (max. 3 s), bis alle Fenster aus $Addresses auf einem special:-Workspace liegen.
+WaitForAllHidden() {
+    local Try Visible
+    for (( Try=0; Try<150; Try++ )); do
+        Visible=$(hyprctl clients -j 2>/dev/null | jq --arg List "$Addresses" '($List | split("\n")) as $Wanted
+            | [.[] | select((.address as $A | $Wanted | index($A)) and ((.workspace.name // "") | startswith("special:") | not))] | length')
+        [ "$Visible" = "0" ] && return 0
+        sleep "$POLL_INTERVAL"
+    done
+    return 1
+}
+
 do_status() {
     if is_hidden; then
         echo '{"class":"active"}'
@@ -116,7 +155,14 @@ do_hide() {
     clients=$(hyprctl clients -j) || { notify-send "Hideall" "hyprctl clients fehlgeschlagen" -u critical || true; return 1; }
 
     # Nur Fenster, die noch nicht auf einem special:-Workspace liegen
-    windows=$(echo "$clients" | jq -c '[.[] | select((.workspace.name // "") | startswith("special:") | not)]')
+    # Apps, die als Wallpaper laufen (Widgets > Wallpaper), NICHT anfassen: sie lassen sich
+    # nicht minimieren, HideAll wartete sonst vergeblich und sprang in ihren Workspace.
+    Walls=$(jq -c '[.entries[]? | select((.class // "") != "") | {class, title: (.title // "")}]' "$HOME/.config/TrafkTuxWidgets/appwallpaper_entries.json" 2>/dev/null)
+    [ -n "$Walls" ] || Walls='[]'
+    windows=$(echo "$clients" | jq -c --argjson Walls "$Walls" '[.[]
+        | select((.workspace.name // "") | startswith("special:") | not)
+        | . as $c
+        | select(any($Walls[]; . as $w | $w.class == $c.class and ($w.title == "" or (($c.title // "") | contains($w.title)))) | not)]')
     count=$(echo "$windows" | jq 'length')
 
     if [ "$count" -eq 0 ]; then
@@ -125,19 +171,23 @@ do_hide() {
     fi
 
     # Reihenfolge sichern: address + urspruenglicher Workspace (numerische id)
-    echo "$windows" | jq -c '[.[] | {address: .address, workspace: .workspace.id}]' > "$STATE_FILE"
+    # Sortiert nach Workspace, x, y: beim Zurueckholen entsteht so wieder die
+    # Anordnung von links nach rechts.
+    echo "$windows" | jq -c 'sort_by([.workspace.id, (.at[0] // 0), (.at[1] // 0)]) | [.[] | {address: .address, workspace: .workspace.id}]' > "$STATE_FILE"
+    : > "$PidFile"
 
-    echo "$windows" | jq -r '.[].address' | while read -r addr; do
-        hyprctl dispatch "hl.dsp.focus({window='address:$addr'})" >/dev/null 2>&1
-        # Erst warten, bis der Fokus WIRKLICH auf diesem Fenster sitzt, bevor wir
-        # den Minimizer feuern - sonst erwischt der (externe!) hyprland-minimizer
-        # ggf. noch das vorherige oder schon das naechste Fenster.
-        wait_for_focus "$addr"
-        hyprctl dispatch "hl.dsp.exec_cmd(\"hyprland-minimizer\")" >/dev/null 2>&1
-        # Und erst weiter zum naechsten Fenster, wenn dieses hier tatsaechlich
-        # versteckt wurde - sonst laeuft der naechste focus-Dispatch dem noch
-        # laufenden Minimizer-Prozess davon.
-        wait_for_hidden "$addr"
+    # Alle Minimizer GLEICHZEITIG starten, jeder bekommt seine Fensteradresse mit. Er
+    # verschiebt das Fenster dann selbst (ohne Fokuswechsel), deshalb muss nicht mehr
+    # Fenster fuer Fenster fokussiert und gewartet werden.
+    Addresses=$(echo "$windows" | jq -r '.[].address')
+    for Address in $Addresses; do
+        hyprctl dispatch "hl.dsp.exec_cmd(\"hyprland-minimizer $Address\")" >/dev/null 2>&1
+    done
+    WaitForAllHidden
+    # Welcher Prozess gehoert zu welchem Fenster: die Adresse steht in seiner Kommandozeile.
+    for Pid in $(MinimizerPids); do
+        Address=$(tr '\0' '\n' < "/proc/$Pid/cmdline" 2>/dev/null | grep -m1 -x '0x[0-9a-fA-F]*')
+        [ -n "$Address" ] && echo "$Address $Pid" >> "$PidFile"
     done
 
     # Ein Sound fuer die GANZE Aktion (nicht pro Fenster) - "alle Fenster
@@ -145,7 +195,7 @@ do_hide() {
     # Fenster einzeln hyprland-minimizer aufgerufen wird. Nutzt denselben
     # "Minimize"-Sound wie WaybarClicks.sh' Rechtsklick-Minimieren, da
     # beide dasselbe hyprland-minimizer-Binary ausloesen.
-    bash "$HOME/.config/hypr/SoundCenter.sh" Minimize &
+    bash "$HOME/.config/hypr/SoundCenter.sh" Minimize 9>&- &
 }
 
 do_restore() {
@@ -156,8 +206,15 @@ do_restore() {
         wait_for_focus "$addr"
         hyprctl dispatch "hl.dsp.window.move({workspace=$ws})" >/dev/null 2>&1
         wait_for_workspace "$addr" "$ws"
+        # Minimizer-Prozess dieses Fensters beenden (nur wenn die PID wirklich noch
+        # einer ist). Ist er weg, entfernt die Leiste das Icon sofort.
+        Pid=$(awk -v a="$addr" '$1==a {print $2}' "$PidFile" 2>/dev/null | tail -1)
+        if [ -n "$Pid" ] && [ "$(cat "/proc/$Pid/comm" 2>/dev/null)" = "$MinimizerComm" ]; then
+            # SIGTERM, nicht SIGINT: SIGINT ist in Hintergrund-Prozessketten oft ignoriert.
+            kill -TERM "$Pid" 2>/dev/null
+        fi
     done
-    rm -f "$STATE_FILE"
+    rm -f "$STATE_FILE" "$PidFile"
 }
 
 case "$mode" in

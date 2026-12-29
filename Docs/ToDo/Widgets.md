@@ -45,3 +45,27 @@ Gehört im Prinzip alles zusammen.
 2. Highlight in den Widgets verstärken, besonders bei Nicht-Text-Elementen. Z. B. beim Wallpaper sieht man gar nicht, was man ausgewählt hat.
 3. Tastatur- und Controller-Steuerung der Widgets verbessern.
 4. Wallpaper-Tab: MP3-Playlist (o. Ä.) im Hintergrund abspielbar machen; Videodateien als Wallpaper.
+
+## Dateien in Thunar verstecken (HideImport, für später)
+
+- Kleines Feature vorhanden (`HideImport.c`, per LD_PRELOAD in Thunar; versteckt `*.import`-Dateien). Ausbaufähig: in den Widgets ein- und ausschalten, Dateitypen hinzufügen und entfernen.
+
+## App Editor: Default-Apps-Tab
+
+- App Editor: only the *Default Apps* tab is still missing (see App Editor below)
+
+**Default Apps (Tab 4) – nie gebaut**
+
+- Soll xdg-mime/`~/.config/mimeapps.list` verwalten
+- Offene technische Fragen vorher: mehrere mögliche `mimeapps.list`-Pfade mit unterschiedlicher Priorität, GIO-Cache-Invalidierung, Thunar-spezifisches Fehlverhalten (“nimmt zuletzt benutzte App statt echtem Default”)
+
+## Autostart-Widget
+
+- Neustes Update hat gefixt: 1. apps die beim installieren automatisch sich zum autostart hinzufügen wo auch immer starten nun + paketmanager han nun ne notificaion.
+  Neuestes update (mit update mein ich pacman btw) braucht noch 1 fix: beim autostart widget müssen auch die anderen autostart sachen die nicht in der hyprland drinnen stehen verwaltbar sein (löschen hald, hinzufügen machen wir ja über hyprland)
+
+## Optionale Pakete (pamac)
+
+1. MAN SIEHT EINEN DRECK WAS DAS SKRIPT GERADE MACHT UND FRAGT STÄNDIG OHNE DASS MAN WEIẞ WAS NACH DEM PASSWORT
+
+Hinweis: cemu, shadps4-qtlauncher-bin, kega-fusion und vbam-wx scheitern bewusst (Paketfehler) und bleiben in der Gruppe Emulators, damit die Anzeige in den Widgets später damit getestet werden kann. OptionalSync.sh startet beim Neustart nichts mehr neu; gescheiterte Pakete stehen in ~/.local/state/TrafkTux/OptionalSync.failed, wiederholen mit `OptionalSync.sh --now`.

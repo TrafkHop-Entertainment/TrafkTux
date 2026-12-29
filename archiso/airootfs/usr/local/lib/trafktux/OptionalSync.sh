@@ -44,7 +44,7 @@ HYPRPM_SYNC="/usr/local/lib/trafktux/HyprpmSync.sh"
 MIRROR_SYNC="/usr/local/lib/trafktux/MirrorSync.sh"
 VERBOSE=0
 
-FAILED_FILE="${STATE_DIR}/OptionalSync.failed"
+FailedFile="${STATE_DIR}/OptionalSync.failed"
 
 mkdir -p "${STATE_DIR}"
 touch "${DONE_FILE}"
@@ -356,11 +356,11 @@ sync_once() {
 
     if ((${#FAILED[@]})); then
         log "Fehlgeschlagen: ${FAILED[*]}"
-        printf '%s\n' "${FAILED[@]}" > "${FAILED_FILE}"
+        printf '%s\n' "${FAILED[@]}" > "${FailedFile}"
         notify "Optionale Pakete" "Teilweise fehlgeschlagen, siehe Log"
         return 1
     fi
-    rm -f "${FAILED_FILE}"
+    rm -f "${FailedFile}"
 
     local msg="Alles installiert."
     ((RELOGIN)) && msg="${msg} Bitte neu anmelden, damit die neuen Gruppen aktiv werden."
