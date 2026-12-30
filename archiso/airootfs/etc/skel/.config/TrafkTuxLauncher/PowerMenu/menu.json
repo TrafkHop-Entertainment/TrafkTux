@@ -8,6 +8,11 @@
       "icon": "window-close"
     },
     {
+      "name": "Force Quit",
+      "type": "force-quit-prev-window",
+      "icon": "process-stop"
+    },
+    {
       "name": "Minimize",
       "type": "action",
       "icon": "window-minimize",
@@ -20,10 +25,34 @@
       "exec": "~/.config/hypr/PictureInPicture.sh"
     },
     {
-      "name": "Swap with Master",
+      "name": "Lock",
       "type": "action",
-      "icon": "view-refresh",
-      "exec": "hyprctl dispatch 'hl.dsp.layout(\"swapwithmaster\", \"master\")'"
+      "icon": "system-lock-screen",
+      "exec": "hyprlock"
+    },
+    {
+      "name": "Suspend",
+      "type": "action",
+      "icon": "system-suspend",
+      "exec": "hyprlock & sleep 1 && systemctl suspend"
+    },
+    {
+      "name": "Logout",
+      "type": "action",
+      "icon": "system-log-out",
+      "exec": "hyprctl dispatch 'hl.dsp.exit()'"
+    },
+    {
+      "name": "Reboot",
+      "type": "action",
+      "icon": "system-reboot",
+      "exec": "systemctl reboot"
+    },
+    {
+      "name": "Shutdown",
+      "type": "action",
+      "icon": "system-shutdown",
+      "exec": "systemctl poweroff"
     },
     {
       "name": "Border Fullscreen",
@@ -36,6 +65,12 @@
       "type": "action",
       "icon": "view-fullscreen",
       "exec": "hyprctl dispatch 'hl.dsp.window.fullscreen({ mode = 0 })'"
+    },
+    {
+      "name": "Swap with Master",
+      "type": "action",
+      "icon": "view-refresh",
+      "exec": "hyprctl dispatch 'hl.dsp.layout(\"swapwithmaster\", \"master\")'"
     },
     {
       "name": "Layout: Master",
@@ -70,36 +105,6 @@
     {
       "name": " ",
       "type": "placeholder"
-    },
-    {
-      "name": "Shutdown",
-      "type": "action",
-      "icon": "system-shutdown",
-      "exec": "systemctl poweroff"
-    },
-    {
-      "name": "Reboot",
-      "type": "action",
-      "icon": "system-reboot",
-      "exec": "systemctl reboot"
-    },
-    {
-      "name": "Logout",
-      "type": "action",
-      "icon": "system-log-out",
-      "exec": "hyprctl dispatch 'hl.dsp.exit()'"
-    },
-    {
-      "name": "Lock",
-      "type": "action",
-      "icon": "system-lock-screen",
-      "exec": "hyprlock"
-    },
-    {
-      "name": "Suspend",
-      "type": "action",
-      "icon": "system-suspend",
-      "exec": "hyprlock & sleep 1 && systemctl suspend"
     }
   ]
 }
