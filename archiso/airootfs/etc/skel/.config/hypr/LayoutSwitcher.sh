@@ -24,6 +24,7 @@ save_layout_state() {
 # Jede echte Layout-Wahl (master/dwindle/scroller/bigscreen) beendet den
 # Floating-"Modus" implizit - das Flag wird deshalb unconditional VOR dem
 # case gelöscht. Der floating)-Case setzt es danach gezielt neu.
+WasInfinite=$(cat "$FLOATING_FLAG" 2>/dev/null)
 rm -f "$FLOATING_FLAG"
 
 # Hebt Floating für alle aktuell gefloateten Fenster auf dem aktiven Workspace auf,
@@ -94,6 +95,22 @@ case "$ACTION" in
             # floating" ab, ohne auf ein moeglicherweise unzuverlaessiges
             # window.update_rules-Event von aussen angewiesen zu sein.
             hyprctl eval "hlClampFloatingWindow(hl.get_window('address:$addr'))"
+        done
+        bash "$HOME/.config/hypr/SoundCenter.sh" LayoutSwitch &
+        ;;
+    infinite)
+        # Nochmal druecken = zurueck ins vorige Layout.
+        if [ "$WasInfinite" = "infinite" ]; then
+            exec bash "$0" "$(cat "$STATE_FILE" 2>/dev/null || echo scrolling)"
+        fi
+        echo infinite > "$FLOATING_FLAG"
+        CurrentWorkspace=$(hyprctl activeworkspace -j | jq '.id')
+        # Jedes gekachelte Fenster floaten und auf genau seine bisherige Stelle und Groesse setzen.
+        hyprctl clients -j | jq -r --argjson ws "$CurrentWorkspace" '.[] | select(.workspace.id == $ws and .floating == false) | "\(.address) \(.at[0]) \(.at[1]) \(.size[0]) \(.size[1])"' |
+        while read -r Address X Y Width Height; do
+            hyprctl eval "hl.dispatch(hl.dsp.window.float({ action = 'toggle', window = 'address:$Address' }))"
+            hyprctl eval "hl.dispatch(hl.dsp.window.resize({ x = $Width, y = $Height, window = 'address:$Address' }))"
+            hyprctl eval "hl.dispatch(hl.dsp.window.move({ x = $X, y = $Y, window = 'address:$Address' }))"
         done
         bash "$HOME/.config/hypr/SoundCenter.sh" LayoutSwitch &
         ;;
